@@ -11,8 +11,7 @@ use crate::{cbinds, compiler::{
 fn run(_: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result<bool, String> {
     match iterator.next() {
         Some(Common(Token {
-            kind: RunaString(runa_expr),
-            line, column
+            kind: RunaString(runa_expr), ..
         })) => Ok(cbinds::Runa::constexpr(runa_expr)),
         _ => Err("Expected a Runa Code String into the constexpr keyword context block".into())
     }

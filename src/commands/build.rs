@@ -365,7 +365,7 @@ command_fn!(build(args) {
 
     let _ = fs::remove_file(&temp);
 
-    let mut scanner = Scanner::new(scan);
+    let mut scanner = Scanner::new_with_path(scan, main);
     scanner.read();
     Runa::init(defines);
 

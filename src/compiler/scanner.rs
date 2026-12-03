@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use crate::{
     compiler::scanner::{
         BinOP::{
@@ -128,16 +130,49 @@ pub enum TokenKind {
     Or,
 }
 
+/// Índice na tabela de paths (`FILES`).
+pub type FileId = u32;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,
     pub line: isize,
     pub column: isize,
+    pub file: FileId,
+}
+
+/// Tabela única de paths, vive no módulo do scanner. Cada path é guardado uma vez só
+/// (leak intencional: os paths vivem até o fim do compilador) e o `Token` guarda só o `FileId`.
+static FILES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Registra um path e devolve o id. Busca linear: um `HashMap<String, _>` guardaria o path 2x.
+pub fn intern_file(path: &str) -> FileId {
+    let mut files = FILES.lock().unwrap();
+    if let Some(pos) = files.iter().position(|p| *p == path) {
+        return pos as FileId;
+    }
+    files.push(Box::leak(path.to_owned().into_boxed_str()));
+    (files.len() - 1) as FileId
+}
+
+/// Path do arquivo de um `FileId`, sem copiar.
+pub fn file_path(id: FileId) -> &'static str {
+    FILES.lock().unwrap()[id as usize]
+}
+
+/// Estado salvo por um `@pushfile`, restaurado no `@popfile`.
+#[derive(Debug, Clone)]
+struct FileFrame {
+    file: FileId,
+    line: isize,
+    line_start: usize,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Scanner {
     pub tokens: Vec<Token>,
+    file_stack: Vec<FileFrame>,
+    cur_file: FileId,
     bytes: Vec<u8>,
     line: isize,
     line_start: usize,
@@ -150,6 +185,7 @@ const SEMI_TOKEN: &Token = &Token {
     kind: Semi,
     line: 0,
     column: 0,
+    file: 0,
 };
 
 fn is_keyword(identifier: &str) -> Option<Keywords> {
@@ -183,10 +219,38 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
 
 impl Scanner {
     pub fn new(scan: String) -> Self {
-        Self {
+        Self::new_with_path(scan, "<root>".to_string())
+    }
+
+    pub fn new_with_path(scan: String, path: String) -> Self {
+        let mut s = Self {
             bytes: scan.into_bytes(),
             line: 1,
             ..Default::default()
+        };
+        s.cur_file = intern_file(&path);
+        s
+    }
+
+    fn push_file(&mut self, path: String, content_start: usize) {
+        self.file_stack.push(FileFrame {
+            file: self.cur_file,
+            line: self.line,
+            line_start: self.line_start,
+        });
+        self.cur_file = intern_file(&path);
+        self.line = 1;
+        self.line_start = content_start;
+    }
+
+    fn pop_file(&mut self, idx: usize) {
+        match self.file_stack.pop() {
+            Some(frame) => {
+                self.cur_file = frame.file;
+                self.line = frame.line;
+                self.line_start = frame.line_start;
+            }
+            None => self.fatal_at(idx, "@popfile without a matching @pushfile"),
         }
     }
 
@@ -210,13 +274,20 @@ impl Scanner {
         self.tokens.push(Token {
             line: self.tok_line,
             column,
+            file: self.cur_file,
             kind: tk,
         });
     }
 
     fn fatal_at(&self, idx: usize, msg: impl std::fmt::Display) {
         let col = self.column_of(self.line_start, idx);
-        CompilerOutputs::fatal(format!("[{}:{}] {}", self.line, col, msg));
+        CompilerOutputs::fatal(format!(
+            "[{}:{}:{}] {}",
+            file_path(self.cur_file),
+            self.line,
+            col,
+            msg
+        ));
     }
 
     pub fn read(&mut self) {
@@ -595,6 +666,51 @@ impl Scanner {
                     "false" => self.push(Bool(false)),
                     "true" => self.push(Bool(true)),
                     "nil" => self.push(Nil),
+                    "@pushfile" => {
+                        while i < self.bytes.len() && matches!(self.bytes[i], b' ' | b'\t') {
+                            i += 1;
+                        }
+
+                        if self.bytes.get(i) != Some(&b'"') {
+                            self.fatal_at(
+                                self.tok_start,
+                                "Expected a string with the file path after @pushfile",
+                            );
+                            unreachable!();
+                        }
+                        i += 1;
+
+                        let start = i;
+                        while i < self.bytes.len() && self.bytes[i] != b'"' && self.bytes[i] != b'\n' {
+                            i += 1;
+                        }
+
+                        if self.bytes.get(i) != Some(&b'"') {
+                            self.fatal_at(
+                                self.tok_start,
+                                "Unterminated string literal after @pushfile",
+                            );
+                            unreachable!();
+                        }
+
+                        let path = String::from_utf8_lossy(&self.bytes[start..i]).into_owned();
+                        i += 1;
+
+                        if self.bytes.get(i) == Some(&b'\r') && self.bytes.get(i + 1) == Some(&b'\n') {
+                            i += 1;
+                        }
+
+                        if self.bytes.get(i) == Some(&b'\n') {
+                            i += 1;
+                        }
+
+                        self.push_file(path, i);
+                        continue;
+                    }
+                    "@popfile" => {
+                        self.pop_file(self.tok_start);
+                        continue;
+                    }
                     "runa" if self.bytes.get(i) == Some(&b':') => {
                         i += 1;
                         while i < self.bytes.len() && matches!(self.bytes[i], b' ' | b'\t') {
@@ -652,6 +768,10 @@ impl Scanner {
             }
 
             i += 1;
+        }
+
+        if !self.file_stack.is_empty() {
+            self.fatal_at(self.bytes.len(), "@pushfile without a matching @popfile");
         }
     }
 }

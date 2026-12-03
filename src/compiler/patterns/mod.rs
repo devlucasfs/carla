@@ -1,9 +1,11 @@
+use std::path::Path;
+
 use colorize::AnsiColor;
 
 use crate::{
     compiler::{
         iterator::ContextIterator, node::Node, scanner::{
-            Keywords::{Break, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Return, Unfold, Using, While}, Token, TokenKind::{Identifier, Keyword},
+            Keywords::{Break, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Return, Unfold, Using, While}, Token, file_path, TokenKind::{Identifier, Keyword},
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -41,6 +43,133 @@ macro_rules! try_pattern {
             }
         }
     };
+}
+
+/// Estima quantas colunas o token ocupa a partir da coluna (1-based) dele na linha.
+fn lexeme_width(line: &str, column: usize) -> usize {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut chars = line.chars().skip(column.saturating_sub(1));
+
+    let Some(first) = chars.next() else {
+        return 1;
+    };
+
+    if first == '"' {
+        // string literal: até a aspa de fechamento (inclusive)
+        let rest = chars.take_while(|c| *c != '"').count();
+        return rest + 2;
+    }
+
+    if is_word(first) || first == '@' {
+        return 1 + chars.take_while(|c| is_word(*c)).count();
+    }
+
+    1
+}
+
+fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> String {
+    let line_no = token.line.max(1) as usize;
+    let col = token.column.max(1) as usize;
+
+    let source = std::fs::read_to_string(path).ok();
+    let lines: Vec<&str> = source
+        .as_deref()
+        .map(|s| s.lines().collect())
+        .unwrap_or_default();
+
+    let width = (line_no + 1).to_string().len();
+    let pad = " ".repeat(width);
+    let bar = "|".blue().bold();
+
+    let mut out = String::new();
+
+    let cwd = std::env::current_dir().unwrap();
+    let relative_path = Path::new(path).strip_prefix(&cwd);
+    let relative_str = relative_path.unwrap_or(Path::new(path)).to_str().unwrap();
+
+    out += &format!(
+        "{}: {}\n",
+        "error".red().bold(),
+        "unknown pattern".bold()
+    );
+    out += &format!(
+        "{}{} {}:{}:{}\n",
+        pad,
+        "-->".blue().bold(),
+        relative_str,
+        line_no,
+        col
+    );
+    out += &format!("{} {}\n", pad, bar);
+
+    if lines.get(line_no - 1).is_some() {
+        for n in line_no.saturating_sub(1).max(1)..=line_no {
+            let raw = lines[n - 1];
+            out += &format!(
+                "{} {} {}\n",
+                format!("{:>w$}", n, w = width).blue().bold(),
+                bar,
+                raw.replace('\t', "    ")
+            );
+
+            if n == line_no {
+                // tabs viram 4 espaços na exibição, então o recuo precisa acompanhar
+                let indent: usize = raw
+                    .chars()
+                    .take(col - 1)
+                    .map(|c| if c == '\t' { 4 } else { 1 })
+                    .sum();
+
+                out += &format!(
+                    "{} {} {}{} {}\n",
+                    pad,
+                    bar,
+                    " ".repeat(indent),
+                    "^".repeat(lexeme_width(raw, col)).red().bold(),
+                    format!("token: {:?}", token.kind).red()
+                );
+            }
+        }
+    } else {
+        out += &format!(
+            "{} {} {}\n",
+            pad,
+            bar,
+            format!("(could not read line {} of {})", line_no, path).grey()
+        );
+        out += &format!("{} {} token: {:?}\n", pad, bar, token.kind);
+    }
+
+    out += &format!("{} {}\n", pad, bar);
+    out += &format!(
+        "{} {} {} {:?} at {}:{}:{}\n",
+        pad,
+        "=".blue().bold(),
+        "note:".bold(),
+        token.kind,
+        relative_str,
+        line_no,
+        col
+    );
+
+    if !errors.is_empty() {
+        out += &format!(
+            "{} {} {}\n",
+            pad,
+            "=".blue().bold(),
+            "all parsers tried:".bold()
+        );
+        for (origin, msg) in errors {
+            out += &format!(
+                "{}   └─ {} - {}\n",
+                pad,
+                msg.clone().yellow(),
+                format!("(By. {})", origin.to_string().italic()).grey().bold()
+            );
+        }
+    }
+
+    out
 }
 
 pub fn handler(
@@ -214,23 +343,10 @@ pub fn handler(
         _ => {}
     };
 
-    let formated = errors
-        .iter()
-        .map(|f| {
-            format!(
-                "└─ {} - {}",
-                f.1.clone().yellow(),
-                format!("(By. {})", f.0.italic()).grey().bold()
-            )
-        })
-        .collect::<Vec<String>>();
-
-    CompilerOutputs::fatal(format!(
-        "{}: Unknown pattern found in line {}:\n{} All received error messages:\n{}\n",
-        "Syntax issue".cyan().bold(),
-        token.line + 1,
-        "~".black().bold(),
-        formated.join("\n")
+    CompilerOutputs::fatal(render_syntax_error(
+        file_path(token.file),
+        token,
+        &errors,
     ));
 
     None
