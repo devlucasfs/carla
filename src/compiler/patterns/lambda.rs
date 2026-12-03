@@ -6,7 +6,7 @@ use crate::{
         patterns::{
             expressions::{self, Compiled},
             lambda::LambdaRunner::{Expr, Foward, Scope},
-            types::{self, CarlaType, Variadic},
+            types::{self, CarlaType, Shape, Variadic, ANY_DIM},
         },
         scanner::{
             Keywords::Mut,
@@ -23,6 +23,10 @@ use crate::{
 const DEFAULT_VARIADIC_NAME: &str = "varargs";
 
 const VARIADIC_LAST: &str = "The variadic parameter (`[]T`) must be the last one";
+
+/// Name of the implicit length parameter of a function inside an
+/// `extend [T; N]` block.
+pub const IMPLICIT_LEN_NAME: &str = "N";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LambdaRunner {
@@ -43,6 +47,10 @@ pub struct Lambda {
     pub public: bool,
     pub no_mangled: bool,
     pub extension: bool,
+    /// The extended type is a dynamic array (`[T; N]`): `args[0]` is the implicit
+    /// `ulong N` (inserted by `work_in`), so the call order is `self, N, ...`.
+    /// Callers must inject it instead of expecting it from the user.
+    pub dyn_len: bool,
     pub mutable: bool,
     pub args: Vec<Arg>,
     pub run: LambdaRunner,
@@ -202,14 +210,36 @@ pub fn parse_args(
     Ok(args)
 }
 
-fn typed_params(args: &[Arg]) -> Vec<(String, CarlaType)> {
-    args.iter()
-        .flat_map(|arg| {
-            arg.ids
-                .iter()
-                .map(move |id| (id.clone(), arg.ty.as_ref().clone()))
-        })
-        .collect()
+/// `true` when we are inside an `extend` whose type is an array with a dynamic
+/// outermost dimension (`[T; N]`). Aliases are followed by `shape()`, and
+/// pointers to arrays don't count.
+fn extends_dynamic_array(syms: &Symbols, in_extend: bool) -> bool {
+    if !in_extend {
+        return false;
+    }
+
+    matches!(
+        syms.get_extended().map(|t| t.shape()),
+        Some(Some(Shape::Array { len, .. })) if len == ANY_DIM
+    )
+}
+
+/// Parameters visible to a single-line body, in call order:
+/// `self`, then `args` (which already starts with the implicit `N` when present).
+fn typed_params(args: &[Arg], self_ty: Option<CarlaType>) -> Vec<(String, CarlaType)> {
+    let mut params = Vec::new();
+
+    if let Some(ty) = self_ty {
+        params.push(("self".to_string(), ty));
+    }
+
+    params.extend(args.iter().flat_map(|arg| {
+        arg.ids
+            .iter()
+            .map(move |id| (id.clone(), arg.ty.as_ref().clone()))
+    }));
+
+    params
 }
 
 pub fn work(
@@ -237,7 +267,33 @@ pub fn work_in(
 
     let mut iter = ContextIterator::new(ctx.as_slice(), 0);
     let (extension, mutable) = parse_self(&mut iter, in_extend)?;
-    let args = parse_args(&mut iter, syms)?;
+    let mut args = parse_args(&mut iter, syms)?;
+
+    // Extending `[T; N]`: the function gets an implicit `ulong N` as its first
+    // argument (`self`, when present, is still passed before it).
+    let dyn_len = extends_dynamic_array(syms, in_extend);
+    if dyn_len {
+        if args
+            .iter()
+            .any(|a| a.ids.iter().any(|id| id == IMPLICIT_LEN_NAME))
+        {
+            return Err(format!(
+                "`{IMPLICIT_LEN_NAME}` is the implicit length of the extended array and can't be used as a parameter name"
+            ));
+        }
+
+        let ulong = CarlaType::named("ulong", syms)
+            .ok_or("extending a dynamic array needs the `ulong` type in scope")?;
+
+        args.insert(
+            0,
+            Arg {
+                ids: vec![IMPLICIT_LEN_NAME.to_string()],
+                ty: Box::new(ulong),
+                variadic: None,
+            },
+        );
+    }
 
     match iterator.next() {
         Some(Common(semi)) if semi.kind == Semi => Ok(Function(Lambda {
@@ -245,6 +301,7 @@ pub fn work_in(
             no_mangled: false,
             public: true,
             extension,
+            dyn_len,
             mutable,
             args,
         })),
@@ -258,10 +315,8 @@ pub fn work_in(
                 return Err(err);
             }
 
-            let mut params = typed_params(&args);
-            if extension {
-                params.insert(0, ("self".into(), syms.get_extended().unwrap().clone()));
-            }
+            let self_ty = extension.then(|| syms.get_extended().unwrap().clone());
+            let params = typed_params(&args, self_ty);
 
             let e = syms.temporary(&params, |s| expressions::work(next, s, iterator));
 
@@ -280,6 +335,7 @@ pub fn work_in(
                 no_mangled: false,
                 public: true,
                 extension,
+                dyn_len,
                 mutable,
                 args,
             }))
@@ -289,6 +345,7 @@ pub fn work_in(
             no_mangled: false,
             public: true,
             extension,
+            dyn_len,
             mutable,
             args,
         })),

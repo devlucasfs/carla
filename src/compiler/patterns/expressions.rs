@@ -13,14 +13,14 @@ use crate::{
         patterns::{
             lambda::Arg,
             reg::{self, Loc, Slice},
-            types::{self, Base, CarlaType, Variadic},
+            types::{self, Base, CarlaType, Variadic, ANY_DIM},
         },
         scanner::{
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
             Keywords::{As, Fn as FnKw, Reg, RegOk, Syscall},
             MathOp::{self, Minus},
-            PBB::{Bracket, Paren},
+            PBB::{Brace, Bracket, Paren},
             Token,
             TokenKind::{
                 self, And, Bang, BinaryOperator, BitOperator, Bool, Comma, DoubleColon, Dot,
@@ -780,10 +780,9 @@ fn make_deref(x: Expr) -> Result<Expr, String> {
         return Err("cannot dereference an untyped pointer (cast it first, e.g. `as T*`)".into());
     }
 
-    if pointee.levels == 0 && !pointee.dim.is_empty() {
-        return Err("dereferencing a pointer to an array isn't supported yet".into());
-    }
-
+    // A pointer to an array (`.[T; N]*`, `.[T; 3]*`) dereferences to the ARRAY type itself
+    // (`pointee` keeps its `dim`). Nothing is copied here: `make_index` reads the elements
+    // through the pointer, and `p.*.f()` passes `p` as `self`.
     Ok(Expr::Deref(Box::new(x), pointee))
 }
 
@@ -943,12 +942,117 @@ pub fn tuple_offsets(items: &[CarlaType]) -> Result<Vec<i128>, String> {
     Ok(offsets)
 }
 
+/// A tuple whose members all have the same type is an array in disguise (it is what
+/// `.[int32; 3] { .. }` produces): `|int32, int32, int32|` -> (`int32`, 3).
+fn array_like(ty: &CarlaType) -> Option<(CarlaType, usize)> {
+    let items = ty.tuple_items()?;
+    let first = items.first()?;
+    let name = first.to_string();
+
+    items
+        .iter()
+        .all(|t| t.to_string() == name)
+        .then(|| (first.clone(), items.len()))
+}
+
+/// The type `extend .[T; N] { .. }` is declared on, for an array `.[T; 3]` (a real array
+/// or the array-like tuple `.[T; 3] { .. }` makes). `None` for anything else.
+fn generic_array(ty: &CarlaType) -> Option<CarlaType> {
+    if ty.levels == 0 && !ty.dim.is_empty() {
+        let mut g = ty.clone();
+        g.dim[0] = ANY_DIM;
+        return Some(g);
+    }
+
+    let (mut elem, _) = array_like(ty)?;
+    elem.dim.insert(0, ANY_DIM);
+    Some(elem)
+}
+
+/// The `N` handed to a function of `extend .[T; N]`, as a `ulong`:
+/// * calling it on a `.[T; 3]` (or the array-like tuple `.[T; 3] {..}`) -> the literal `3`;
+/// * calling it from inside another `extend .[T; N]` function -> our own `N`, passed along.
+fn array_len(syms: &Symbols, owner: &CarlaType) -> Result<Expr, String> {
+    let count = builtin(syms, DEFAULT_COUNT)?;
+
+    if owner.dim.first() == Some(&ANY_DIM) {
+        return match syms.lookup("N") {
+            Some(Variable(_, _, false)) => Ok(Expr::Var("N".to_string(), count)),
+            _ => Err("`N` isn't in scope here, so it can't be passed to the extended function"
+                .into()),
+        };
+    }
+
+    let len = if owner.levels == 0 && !owner.dim.is_empty() {
+        owner.dim[0]
+    } else {
+        let (_, n) = array_like(owner)
+            .ok_or_else(|| format!("`{}` isn't an array", owner.to_string()))?;
+        n as i128
+    };
+
+    Ok(Expr::Integer(len, count))
+}
+
 fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
     let ty = base.ty();
 
-    if !ty.dim.is_empty() {
-        return Err(format!("indexing the array `{}` isn't supported yet", ty.to_string()));
+    // `p.*[i]` / `self.*[i]` / `a[i]` on an array (`.[T; N]` or `.[T; 3]`): the element is read
+    // through a pointer to the first one. For a dynamic array (`N`) the length isn't known, so
+    // there is no bounds check; for a sized one a constant index is checked.
+    if ty.levels == 0 && !ty.dim.is_empty() {
+        let len = ty.dim[0];
+
+        if let Expr::Integer(i, _) = &index {
+            if len != ANY_DIM && (*i < 0 || *i >= len) {
+                return Err(format!(
+                    "index {i} is out of bounds for `{}` ({len} elements)",
+                    ty.to_string()
+                ));
+            }
+        }
+
+        let ptr = match base {
+            Expr::Deref(ptr, _) => *ptr,
+            Expr::Var(name, t) => Expr::Pointer(name, t.pointer_to()),
+            Expr::RegSlice(..) => return Err(BARE_SLICE.into()),
+            _ => {
+                return Err(format!(
+                    "cannot index `{}` here; use it through a pointer (`p.*[i]`)",
+                    ty.to_string()
+                ))
+            }
+        };
+
+        let mut elem = ty.clone();
+        elem.dim.remove(0);
+        let first = make_cast(ptr, elem.pointer_to())?;
+        return make_index(first, index, syms);
     }
+
+    // `a[i]` on an array-like tuple: read element `i` through a pointer to its first member.
+    // Every member has the same size and alignment, so the stride is just `sizeof(elem)`.
+    if let Some((elem, len)) = array_like(&ty) {
+        if let Expr::Integer(i, _) = &index {
+            if *i < 0 || *i >= len as i128 {
+                return Err(format!(
+                    "index {i} is out of bounds for `{}` ({len} elements)",
+                    ty.to_string()
+                ));
+            }
+        }
+
+        let tuple_ptr = match base {
+            Expr::Var(name, t) => Expr::Pointer(name, t.pointer_to()),
+            Expr::Deref(ptr, _) => *ptr,
+            Expr::RegSlice(..) => return Err(BARE_SLICE.into()),
+            other => Expr::TempRef(Box::new(other), ty.pointer_to()),
+        };
+
+        let first = make_cast(tuple_ptr, elem.pointer_to())?;
+        return make_index(first, index, syms);
+    }
+
     if as_pointer(&ty).is_none() {
         return Err(format!("cannot index `{}`: it is not a pointer", ty.to_string()));
     }
@@ -1253,6 +1357,105 @@ fn type_name(syms: &Symbols, ty: &CarlaType) -> Result<Expr, String> {
     Ok(Expr::Call(full, vec![receiver], ret))
 }
 
+/// `T { v0, v1, ... }` for tuples and arrays. The number of values has to match the type
+/// exactly, and each value must be exactly the type of its slot (same rule as a variadic
+/// argument: integer literals adapt, `nil` goes into a pointer, anything else needs `as`).
+/// An inner `{ ... }` without a type name takes the type of its slot, so
+/// `.[.[int8; 2]; 2] { { 0, 1 }, { 2, 3 } }` works.
+fn build_constructor(
+    syms: &mut Symbols,
+    ty: &CarlaType,
+    body: &[Context],
+) -> Result<Expr, String> {
+    let Some(shape) = ty.shape() else {
+        return Err(format!(
+            "`{}` can't be built with `{{ ... }}`: only tuples and arrays can",
+            ty.to_string()
+        ));
+    };
+
+    if shape.len() == ANY_DIM {
+        return Err(format!(
+            "`{}` has no fixed size, so it can't be built; use a number (e.g. `.[int32; 3]`)",
+            ty.to_string()
+        ));
+    }
+
+    let parts = split_commas(body)?;
+    let (expected, found) = (shape.len(), parts.len() as i128);
+
+    if found != expected {
+        let kind = if found > expected { "too many" } else { "too few" };
+        return Err(format!(
+            "{kind} values for `{}`: expected {expected}, found {found}",
+            ty.to_string()
+        ));
+    }
+
+    let mut items = Vec::with_capacity(parts.len());
+
+    for (i, &part) in parts.iter().enumerate() {
+        let elem = shape.elem(i);
+
+        let value = if let [Block(Brace, inner)] = part {
+            build_constructor(syms, elem, inner.as_slice())?
+        } else {
+            let mut sub = ContextIterator::new(part, 0);
+            let value = Parser::new(syms, &mut sub).expr(0)?;
+            if sub.remaining() > 0 {
+                return Err(format!(
+                    "unexpected tokens after value {} of `{}`",
+                    i + 1,
+                    ty.to_string()
+                ));
+            }
+            value
+        };
+
+        let value = adapt(value, elem)?;
+        let nil_in_ptr = matches!(value, Expr::Nil) && is_ptr(elem);
+        // a nested array value is a tuple too (see `as_tuple`)
+        let (want, got) = (elem.as_tuple().to_string(), value.ty().to_string());
+
+        if want != got && !nil_in_ptr {
+            return Err(format!(
+                "value {} of `{}` must be a `{want}`, found `{got}` \
+                 (no implicit conversion; use `as`)",
+                i + 1,
+                ty.to_string()
+            ));
+        }
+
+        items.push(value);
+    }
+
+    // arrays are packed as tuples: `.[int32; 3]` -> `|int32, int32, int32|`
+    Ok(Expr::Pack(items, ty.as_tuple()))
+}
+
+/// Splits the body of a `{ ... }` on top-level commas. A trailing comma is allowed;
+/// an empty value (`{ 1,, 2 }`, `{ , }`) is an error.
+fn split_commas(body: &[Context]) -> Result<Vec<&[Context]>, String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+
+    for (i, c) in body.iter().enumerate() {
+        if matches!(c, Common(t) if t.kind == Comma) {
+            if i == start {
+                return Err("empty value in `{ ... }`: found ',' with nothing before it".into());
+            }
+            parts.push(&body[start..i]);
+            start = i + 1;
+        }
+    }
+
+    if start < body.len() {
+        parts.push(&body[start..]);
+    }
+
+    Ok(parts)
+}
+
 pub fn starts_with(kind: &TokenKind) -> bool {
     matches!(
         kind,
@@ -1482,6 +1685,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             Bang => make_unary(UnOp::Not, self.expr(bp::PREFIX)?),
             BitOperator(AND) => self.address_of(),
 
+            // `|int32, bool| { 12, false }`
+            BitOperator(OR) => {
+                let Node::InternalType(ty) = types::work(token, self.syms, self.it)? else {
+                    unreachable!("types::work always returns an InternalType");
+                };
+                self.constructor(ty)
+            }
+
             Integer(i) | Hexa(i) | Octal(i) => int_literal(*i, self.syms),
             Bool(b) => Ok(Expr::Boolean(*b, builtin(self.syms, DEFAULT_BOOL)?)),
             Str(s) => Ok(Expr::String(
@@ -1493,16 +1704,38 @@ impl<'a, 'c> Parser<'a, 'c> {
 
             Identifier(id) => self.identifier(token, id),
 
-            Dot => match self.it.next() {
+            Dot => {
+                // `.[int32; 2] { 1, 2 }`: an array type, so the type parser owns the `.`
+                if self.at_bracket() {
+                    let Node::InternalType(ty) = types::work(token, self.syms, self.it)? else {
+                        unreachable!("types::work always returns an InternalType");
+                    };
+                    return self.constructor(ty);
+                }
+
+                match self.it.next() {
                     Some(Block(Paren, inner)) => self.group(inner),
-                    _ => Err("Expected `(` after `.` at the start of an expression (e.g. `.(1 + 3) * 2`)".into()),
-            },
+                    _ => Err("Expected `(` or `[` after `.` at the start of an expression (e.g. `.(1 + 3) * 2` or `.[int32; 2] { 1, 2 }`)".into()),
+                }
+            }
 
             _ => Err(format!(
                 "unsupported token in expression: {:?}",
                 token.kind
             )),
         }
+    }
+
+    /// `T { v0, v1, ... }`: the `{ ... }` must come right after the type.
+    fn constructor(&mut self, ty: CarlaType) -> Result<Expr, String> {
+        let Some(Block(Brace, body)) = self.it.next() else {
+            return Err(format!(
+                "`{0}` is a type, not a value; build it with `{0} {{ ... }}`",
+                ty.to_string()
+            ));
+        };
+
+        build_constructor(self.syms, &ty, body.as_slice())
     }
 
     fn address_of(&mut self) -> Result<Expr, String> {
@@ -1676,6 +1909,12 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn type_call(&mut self, token: &Token) -> Result<Expr, String> {
         let owner = types::parse_path(token, self.syms, self.it)?;
+
+        // `v3 { 1, 2, 3 }` where `v3` is an alias of a tuple or an array
+        if matches!(self.it.peek(), Some(Block(Brace, _))) {
+            return self.constructor(owner);
+        }
+
         let err = || {
             format!(
                 "`{0}` is a type, not a value; use `{0}.function(...)`",
@@ -1706,11 +1945,29 @@ impl<'a, 'c> Parser<'a, 'c> {
         member: &str,
         by_temp: bool,
     ) -> Result<Expr, String> {
-        let full = abi::extension_symbol(owner, member);
+        let mut full = abi::extension_symbol(owner, member);
+
+        // no exact match: an `extend .[T; N]` covers arrays of every length
+        let mut generic = None;
+        let mut tried = None;
+        if self.syms.lookup(&full).is_none() {
+            if let Some(g) = generic_array(owner) {
+                let alt = abi::extension_symbol(&g, member);
+                if self.syms.lookup(&alt).is_some() {
+                    full = alt;
+                    generic = Some(g);
+                } else {
+                    tried = Some(alt);
+                }
+            }
+        }
 
         let Some(sym) = self.syms.lookup(&full) else {
+            let also = tried
+                .map(|alt| format!(", nor the generic array form {alt}"))
+                .unwrap_or_default();
             return Err(format!(
-                "`{}` has no extended function `{member}` ({full})",
+                "`{}` has no extended function `{member}` ({full}{also})",
                 owner.to_string()
             ));
         };
@@ -1728,7 +1985,18 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut args = pack_variadic(self.syms, &full, args)?;
 
         if let Some(receiver) = receiver {
-            args.insert(0, self_ref(receiver, by_temp)?);
+            let this = self_ref(receiver, by_temp)?;
+            let this = match &generic {
+                Some(g) => make_cast(this, g.pointer_to())?,
+                None => this,
+            };
+            args.insert(0, this);
+
+            // `extend .[T; N]`: the length of the array goes right after `self`
+            // (the function sees it as the variable `N`).
+            if generic.is_some() || owner.dim.first() == Some(&ANY_DIM) {
+                args.insert(1, array_len(self.syms, owner)?);
+            }
         }
 
         Ok(Expr::Call(full, args, ret))

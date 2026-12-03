@@ -18,15 +18,22 @@ pub fn work(
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
     let err = "After extend you need a type";
-    let Some(Common(first)) = iterator.next() else {
-        return Err(err.into());
-    };
-    if !types::starts_with(&first.kind) {
-        return Err(err.into());
-    }
 
-    let Node::InternalType(ty) = types::work(first, syms, iterator)? else {
-        unreachable!()
+    // `extend [int32; N] { .. }`: an array type starts with a `[...]` block, not a token
+    let ty = if let Some(array) = types::parse_array(syms, iterator)? {
+        array
+    } else {
+        let Some(Common(first)) = iterator.next() else {
+            return Err(err.into());
+        };
+        if !types::starts_with(&first.kind) {
+            return Err(err.into());
+        }
+
+        let Node::InternalType(ty) = types::work(first, syms, iterator)? else {
+            unreachable!()
+        };
+        ty
     };
 
     syms.enter_extension(ty.clone());

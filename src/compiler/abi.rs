@@ -15,7 +15,8 @@ impl CarlaType {
         };
 
         for d in &self.dim {
-            out.push_str(&format!("_A{d}"));
+            let l = if *d == -1 { "N" } else { &d.to_string() };
+            out.push_str(&format!("_A{}", l));
         }
         for _ in 0..self.levels {
             out.push_str("_P");

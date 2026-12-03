@@ -9,7 +9,9 @@ use crate::{
             MathOp::Star,
             PBB::Bracket,
             Scanner, Token,
-            TokenKind::{self, BitOperator, Comma, Dot, Identifier, MathOperator, Wild},
+            TokenKind::{
+                self, BitOperator, Comma, Dot, Identifier, MathOperator, Semi, Wild,
+            },
         },
         symbols::{
             Symbol::{self, BType, TypeAlias},
@@ -21,6 +23,8 @@ use crate::{
     utils::compiler_outputs::CompilerOutputs,
 };
 
+pub const ANY_DIM: i128 = -1;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Base {
     pub id: String,
@@ -31,6 +35,34 @@ pub struct Base {
 pub enum Variadic {
     Typed(CarlaType),
     Any,
+}
+
+/// What a type looks like when it can be built with `T { ... }`.
+/// Only arrays and tuples have one.
+#[derive(Debug, Clone)]
+pub enum Shape {
+    /// `.[T; N]`: `len` values, all of type `elem`.
+    Array { len: i128, elem: CarlaType },
+    /// `|A, B, C|`: one value per tuple member, in order.
+    Tuple(Vec<CarlaType>),
+}
+
+impl Shape {
+    /// How many values the `{ ... }` must contain.
+    pub fn len(&self) -> i128 {
+        match self {
+            Shape::Array { len, .. } => *len,
+            Shape::Tuple(items) => items.len() as i128,
+        }
+    }
+
+    /// Type expected for the value at position `i`.
+    pub fn elem(&self, i: usize) -> &CarlaType {
+        match self {
+            Shape::Array { elem, .. } => elem,
+            Shape::Tuple(items) => &items[i],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -135,7 +167,11 @@ impl CarlaType {
         }
 
         for dim in &self.dim {
-            result.push_str(&format!("[{dim}]"));
+            if *dim == ANY_DIM {
+                result.push_str("[N]");
+            } else {
+                result.push_str(&format!("[{dim}]"));
+            }
         }
 
         for _ in 0..self.levels {
@@ -199,6 +235,46 @@ impl CarlaType {
         })
     }
 
+    /// Shape used by `T { ... }`. `None` when the type can't be built that way
+    /// (plain types, pointers, pointers to arrays, the empty tuple).
+    /// Type aliases are followed, so `using v3 = .[float; 3];` works too.
+    pub fn shape(&self) -> Option<Shape> {
+        if self.levels > 0 {
+            return None;
+        }
+
+        if let Some(&len) = self.dim.first() {
+            let mut elem = self.clone();
+            elem.dim.remove(0);
+            return Some(Shape::Array { len, elem });
+        }
+
+        if !self.tuple.is_empty() {
+            return Some(Shape::Tuple(self.tuple.clone()));
+        }
+
+        match &self.base {
+            Some(Base {
+                symbol: TypeAlias(inner),
+                ..
+            }) => inner.shape(),
+            _ => None,
+        }
+    }
+
+    /// An array seen as a tuple: `.[int32; 3]` -> `|int32, int32, int32|`
+    /// (the layout is the same). Any other type comes back unchanged.
+    /// Only call it on a fully sized array (it makes one member per element).
+    pub fn as_tuple(&self) -> CarlaType {
+        match self.shape() {
+            Some(Shape::Array { len, elem }) => CarlaType {
+                tuple: vec![elem.as_tuple(); len as usize],
+                ..Default::default()
+            },
+            _ => self.clone(),
+        }
+    }
+
     pub fn to_morgana(&self) -> MorganaType {
         if self.levels > 0 {
             return MorganaType::Ptr;
@@ -224,8 +300,22 @@ impl CarlaType {
     }
 }
 
+/// Token alone: can it start a type? (`.` is decided by `starts_type`, it needs lookahead.)
 pub fn starts_with(kind: &TokenKind) -> bool {
     matches!(kind, BitOperator(OR) | Identifier(_))
+}
+
+/// `true` when `token` (already read) starts a type, looking at what follows.
+/// A `.` only starts one when a non-empty `[...]` comes right after it (`.[T; N]`),
+/// so `.(1 + 3) * 2` and friends are still expressions.
+pub fn starts_type(token: &Token, iterator: &mut ContextIterator<'_>) -> bool {
+    match token.kind {
+        Dot => matches!(
+            iterator.peek(),
+            Some(Context::Block(Bracket, ctx)) if !ctx.is_empty()
+        ),
+        ref kind => starts_with(kind),
+    }
 }
 
 pub fn work(
@@ -237,7 +327,111 @@ pub fn work(
         return parse_tuple(syms, iterator);
     }
 
+    // `.[T; N]`: the leading `.` is the token we were given
+    if token.kind == Dot {
+        return parse_array_body(syms, iterator).map(Node::InternalType);
+    }
+
     parse_base(token, syms, iterator, true).map(Node::InternalType)
+}
+
+/// Parses a full type in any type position: `.[T; N]`, a tuple or a base type.
+fn parse_type(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<CarlaType, String> {
+    if let Some(arr) = parse_array(syms, iterator)? {
+        return Ok(arr);
+    }
+
+    let Some(Context::Common(token)) = iterator.next() else {
+        return Err("Expected a type".into());
+    };
+
+    match work(token, syms, iterator)? {
+        Node::InternalType(t) => Ok(t),
+        _ => unreachable!(),
+    }
+}
+
+/// Parses `.[T; N]`. Every array type starts with `.`.
+///
+/// The size `N` is inserted as the OUTERMOST dimension of `T`, so
+/// `.[.[int; 3]; 4]` is the same as `int[4][3]`. A `*` suffix makes it a
+/// pointer to the array (`.[int; 3]*`).
+///
+/// Returns `Ok(None)` when the next token is not a `.` (so `[]T`, the
+/// variadic, is left for `parse_variadic`).
+pub fn parse_array(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<Option<CarlaType>, String> {
+    if !matches!(iterator.peek(), Some(Context::Common(t)) if t.kind == Dot) {
+        return Ok(None);
+    }
+
+    iterator.next(); // consume the `.`
+    parse_array_body(syms, iterator).map(Some)
+}
+
+/// The `[T; N]` part (and the optional `*`s) of an array type, after its `.`.
+fn parse_array_body(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<CarlaType, String> {
+    let usage = "Expected `.[type; size]` (e.g. `.[int; 4]`)";
+
+    let ctx = match iterator.peek() {
+        Some(Context::Block(Bracket, ctx)) if !ctx.is_empty() => ctx,
+        _ => return Err(usage.into()),
+    };
+
+    let Some(split) = ctx
+        .iter()
+        .position(|c| matches!(c, Context::Common(t) if t.kind == Semi))
+    else {
+        return Err(usage.into());
+    };
+
+    let mut inner = ContextIterator::new(&ctx[..split], 0);
+    let mut elem = parse_type(syms, &mut inner)?;
+    if inner.peek().is_some() {
+        return Err(format!("Unexpected tokens after the element type. {usage}"));
+    }
+
+    if elem.levels > 0 {
+        return Err("Arrays of pointers (`.[T*; N]`) aren't supported yet".into());
+    }
+
+    // Size
+    let size = match &ctx[split + 1..] {
+        [Context::Common(t)] => match t.kind {
+            TokenKind::Integer(i) | TokenKind::Octal(i) | TokenKind::Hexa(i) => i,
+            // `.[int32; N]`: any length
+            Identifier(_) => ANY_DIM,
+            _ => return Err("Array size must be an Integer or a name (e.g. `N`)".into()),
+        },
+        _ => return Err("Array size requires exactly one Integer".into()),
+    };
+
+    if size < 0 && size != ANY_DIM {
+        return Err("Array size can't be negative".into());
+    }
+
+    iterator.next(); // consume the `[...]` block
+
+    elem.dim.insert(0, size);
+
+    // `.[int; 3]*` -> pointer to the array
+    while let Some(Context::Common(tk)) = iterator.peek() {
+        if tk.kind != MathOperator(Star) {
+            break;
+        }
+        iterator.next();
+        elem.levels += 1;
+    }
+
+    Ok(elem)
 }
 
 pub fn parse_variadic(
@@ -251,19 +445,14 @@ pub fn parse_variadic(
 
     iterator.next();
 
-    let err = "Expected an element type after `[]` (e.g. `[]int` or `[]dyn`)";
-    let Some(Context::Common(token)) = iterator.next() else {
-        return Err(err.into());
-    };
-
-    if matches!(&token.kind, Identifier(id) if id == "dyn") {
-        return Ok(Some((Variadic::Any, CarlaType::variadic_dyn(syms)?)));
+    if let Some(Context::Common(token)) = iterator.peek() {
+        if matches!(&token.kind, Identifier(id) if id == "dyn") {
+            iterator.next();
+            return Ok(Some((Variadic::Any, CarlaType::variadic_dyn(syms)?)));
+        }
     }
 
-    let Node::InternalType(elem) = work(token, syms, iterator)? else {
-        unreachable!()
-    };
-
+    let elem = parse_type(syms, iterator)?;
     let ty = CarlaType::variadic_of(&elem, syms)?;
 
     Ok(Some((Variadic::Typed(elem), ty)))
@@ -281,31 +470,24 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
     let mut types = Vec::new();
 
     loop {
-        let Some(Context::Common(token)) = iterator.next() else {
-            return Err("Expected type in tuple".into());
-        };
+        // `|*|` -> the wild (empty) tuple
+        if let Some(Context::Common(token)) = iterator.peek() {
+            if token.kind == Wild {
+                iterator.next();
 
-        if token.kind == Wild {
-            let Some(Context::Common(close)) = iterator.next() else {
-                return Err("Expected '|' after the wild operator in tuple type".into());
-            };
+                let Some(Context::Common(close)) = iterator.next() else {
+                    return Err("Expected '|' after the wild operator in tuple type".into());
+                };
 
-            if close.kind != BitOperator(OR) {
-                return Err("Expected '|' after the wild operator in tuple type".into());
+                if close.kind != BitOperator(OR) {
+                    return Err("Expected '|' after the wild operator in tuple type".into());
+                }
+
+                return Ok(Node::InternalType(CarlaType::default()));
             }
-
-            return Ok(Node::InternalType(CarlaType {
-                tuple: vec![],
-                levels: 0,
-                base: None,
-                dim: vec![],
-            }));
         }
 
-        let Node::InternalType(ty) = work(token, syms, iterator)? else {
-            unreachable!()
-        };
-
+        let ty = parse_type(syms, iterator)?;
         types.push(ty);
 
         let Some(next) = iterator.peek() else {
