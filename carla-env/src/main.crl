@@ -1,6 +1,13 @@
-const io  := @import("stdio");
+..@import("memory");
+..@import("strings");
+..@import("sys");
+..@import("stdio");
 
 @_start
 int main = fn() {
-    io.println("Hello, world! Trying to call the SO"::to_string());
+    printf("Hello, world! My name is % and i am %yo.\n",
+           "Lucas Silveira", 17
+    );
+
+    0
 }

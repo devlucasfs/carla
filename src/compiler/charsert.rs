@@ -1,16 +1,31 @@
+use std::ffi::{CString, c_char};
+
 use crate::{
-    compiler::{patterns::types::CarlaType, symbols::{Symbol::{BType, TypeAlias}, Symbols}}, morgana::MorganaType::{Integer, Ptr, UInteger, Void},
+    commands, compiler::{patterns::types::CarlaType, symbols::{Symbol::{BType, TypeAlias}, Symbols}}, morgana::MorganaType::{Integer, Ptr, UInteger, Void},
 };
+
+unsafe extern "C" {
+    fn __morgana_arch_sz(
+        extensor: *mut c_char
+    ) -> usize;
+}
 
 pub fn append(symbols: &mut Symbols) {
     symbols.push_scope();
+
+    let sz = unsafe {
+        let target = commands::build::BUILD_EXTENSOR.with(|t| t.borrow().clone());
+        let extensor = CString::new(target.as_str()).unwrap();
+        __morgana_arch_sz(extensor.as_ptr() as *mut c_char) * 8
+    };
+
+    symbols.push("int", BType(Integer(sz as i32)));
+    symbols.push("uint", BType(UInteger(sz as i32)));
+
     symbols.push("void", BType(Void));
 
     symbols.push("generic_ptr", BType(Ptr));
     symbols.push("fn_ref", BType(Ptr));
-
-    symbols.push("int", BType(Integer(0)));
-    symbols.push("uint", BType(UInteger(0)));
 
     symbols.push("char", BType(UInteger(8)));
     symbols.push("bool", BType(Integer(8)));

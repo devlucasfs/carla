@@ -16,15 +16,6 @@ use crate::compiler::{
     symbols::Symbols,
 };
 
-/// `if [let|var a, b := value;] <cond> <body> [else <body | if ...>]`
-///
-/// `init` is the optional Go-style binding. `let` names are visible in `cond`, both bodies and
-/// every `else if` chain (the scope closes with the whole `if`); `var` names stay in the parent scope.
-///
-/// `then` / `otherwise` are plain node lists: a block, or one inline node.
-/// `else if` is `otherwise = [Node::Conditional(..)]`.
-/// `ty` is `Some` when the `if` is a value: it has an `else`, and both branches end
-/// in an expression without `;` of the same type. Otherwise any branch value is discarded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conditional {
     pub init: Option<Binding>,
@@ -55,15 +46,16 @@ pub fn work(
 }
 
 fn conditional(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Conditional, String> {
-    // `let` gets a scope that covers the whole `if`/`else` chain; it is closed even on error
     let opened = binding::peek(it) == Some(true);
     if opened {
         syms.push_scope();
     }
+
     let out = header_and_branches(syms, it);
     if opened {
         syms.pop_scope();
     }
+
     out
 }
 
@@ -88,7 +80,6 @@ fn header_and_branches(
         otherwise = Some(else_branch(syms, it)?);
     }
 
-    // `if a { } else { };` — the `;` after a block is optional
     let ends_braced = match &otherwise {
         Some((_, braced)) => *braced,
         None => then.braced,
@@ -121,14 +112,12 @@ fn header_and_branches(
     })
 }
 
-/// Returns the nodes and whether the branch ended with a `{ }` block.
 fn else_branch(
     syms: &mut Symbols,
     it: &mut ContextIterator<'_>,
 ) -> Result<(Vec<Node>, bool), String> {
     if peek_is(it, Keyword(If)) {
         it.next();
-        // the nested `if` already consumed its own terminator
         let nested = conditional(syms, it)?;
         return Ok((vec![Node::Conditional(nested)], false));
     }

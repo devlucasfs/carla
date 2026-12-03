@@ -1,7 +1,5 @@
 use crate::compiler::{
-    abi,
-    iterator::ContextIterator,
-    nesting::Context::Common,
+    symbols::{Symbol, Symbols},
     patterns::{
         expressions::{self, Compiled},
         types::CarlaType,
@@ -10,14 +8,10 @@ use crate::compiler::{
         Keywords::{Let, Var},
         TokenKind::{Comma, Identifier, Keyword, Semi, Walrus, Wild},
     },
-    symbols::{Symbol, Symbols},
+    iterator::ContextIterator,
+    nesting::Context::Common,
 };
 
-/// `let a, b := f();` / `var a, b := f();` in the header of an `if` / `while`.
-///
-/// The value is evaluated once, before the condition, and destructured:
-/// `names[i]` receives `types[i]` (`None` is `_`: that element is ignored).
-/// With a single name it binds the whole value, tuple or not.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Binding {
     pub scoped: bool,
@@ -27,8 +21,6 @@ pub struct Binding {
     pub value: Compiled,
 }
 
-/// `Some(true)` if the next token is `let`, `Some(false)` for `var`, `None` otherwise.
-/// Nothing is consumed: the caller needs it to open the scope before `work` runs.
 pub fn peek(it: &mut ContextIterator<'_>) -> Option<bool> {
     match it.peek() {
         Some(Common(tk)) if tk.kind == Keyword(Let) => Some(true),
@@ -37,8 +29,6 @@ pub fn peek(it: &mut ContextIterator<'_>) -> Option<bool> {
     }
 }
 
-/// Reads `let|var names := value ;` and declares the names in the CURRENT scope.
-/// For `let`, the caller must have pushed the statement scope already.
 pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding, String> {
     let Some(scoped) = peek(it) else {
         return Err("Expected `let` or `var`".into());
@@ -65,7 +55,6 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         }
     }
 
-    // parsed BEFORE the names exist: `let x := x` reads the outer `x`
     let value = expressions::parse(syms, it)?;
 
     match it.next() {
@@ -85,7 +74,6 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         }
         vec![ty]
     } else {
-        // `tuple_items` looks through aliases: `using pair = |int, int|;` destructures too
         let Some(items) = ty.tuple_items() else {
             return Err(format!(
                 "`{}` isn't a tuple: it can't be destructured into {} names",
@@ -112,7 +100,6 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         expressions::tuple_offsets(&types)?
     };
 
-    // keep the symbol names: they differ from the source ones inside an `extend`
     let mut declared = Vec::with_capacity(names.len());
     for (name, ty) in names.iter().zip(&types) {
         declared.push(match name {
@@ -130,10 +117,8 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
     })
 }
 
-/// Declares a local variable in the current scope and returns its symbol name.
-/// Same rule as `declaration.rs`: a known name is an error, except an unfold function.
 pub fn declare(syms: &mut Symbols, name: &str, ty: &CarlaType) -> Result<String, String> {
-    let full = abi::sym_name_by_abi(syms, name);
+    let full = name.to_string();
 
     if let Some(known) = syms.lookup(&full) {
         if !matches!(known, Symbol::UnfoldFunction(..)) {

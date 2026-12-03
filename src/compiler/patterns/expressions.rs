@@ -1520,29 +1520,83 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn fn_address(&mut self) -> Result<Expr, String> {
-        let err = "Expected a function name after `::` (e.g. `::print`)";
-        let Some(id) = self.next_identifier() else {
+        let err = "Expected a function name after `::` (e.g. `::print` or `::string.print`)";
+        let Some(token) = self.next_token() else {
             return Err(err.into());
         };
+
+        let Identifier(id) = &token.kind else {
+            return Err(err.into());
+        };
+
+        if let Some(owner) = self.extension_owner_of(id) {
+            let full = abi::extension_symbol(&owner, id);
+            let label = format!("{}.{id}", owner.to_string());
+            return self.fn_ref_to(&label, &full);
+        };
+
         let Some(sym) = self.syms.lookup(id) else {
             return Err(format!("unknown symbol: '{id}'"));
+        };
+
+        if matches!(sym, BType(_) | TypeAlias(_)) {
+            return self.type_fn_address(token);
+        }
+
+        self.fn_ref_to(id, id)
+    }
+
+    fn type_fn_address(&mut self, token: &Token) -> Result<Expr, String> {
+        let owner = types::parse_path(token, self.syms, self.it)?;
+        let err = || {
+            format!(
+                "Expected `::{0}.function` to take the address of an extended function of `{0}`",
+                owner.to_string()
+            )
+        };
+
+        let Some(dot) = self.next_token() else {
+            return Err(err());
+        };
+        if dot.kind != Dot {
+            return Err(err());
+        }
+        let Some(member) = self.next_identifier() else {
+            return Err(err());
+        };
+
+        let full = abi::extension_symbol(&owner, member);
+        if self.syms.lookup(&full).is_none() {
+            return Err(format!(
+                "`{}` has no extended function `{member}` ({full})",
+                owner.to_string()
+            ));
+        }
+
+        let label = format!("{}.{member}", owner.to_string());
+        self.fn_ref_to(&label, &full)
+    }
+
+    fn fn_ref_to(&self, label: &str, name: &str) -> Result<Expr, String> {
+        let Some(sym) = self.syms.lookup(name) else {
+            return Err(format!("unknown symbol: '{label}'"));
         };
 
         match sym {
             Variable(_, _, true) | ExternFunction(..) => {}
             UnfoldFunction(..) => {
                 return Err(format!(
-                    "can't take `::{id}`: `unfold` functions are expanded in place and have no address"
+                    "can't take `::{label}`: `unfold` functions are expanded in place and have no address"
                 ))
             }
-            _ => return Err(format!("can't take `::{id}`: '{id}' isn't a function")),
+            _ => return Err(format!("can't take `::{label}`: '{label}' isn't a function")),
         }
 
-        let ret = symbol_ty(id, sym)?;
-        check_fn_ref_target(id, &ret)?;
+        let ret = symbol_ty(name, sym)?;
+        check_fn_ref_target(label, &ret)?;
 
         let ty = builtin(self.syms, DEFAULT_FN_REF)?;
-        Ok(Expr::Pointer(id.to_string(), ty))
+        Ok(Expr::Pointer(name.to_string(), ty))
     }
 
     fn fn_call(&mut self) -> Result<Expr, String> {
@@ -1575,9 +1629,27 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Expr::CallIndirect(Box::new(callee), args, ret))
     }
 
+    fn extension_owner_of(&self, id: &str) -> Option<CarlaType> {
+        if matches!(self.syms.lookup(id), Some(Variable(_, _, false))) {
+            return None;
+        }
+
+        let owner = self.syms.extending()?.clone();
+        let full = abi::extension_symbol(&owner, id);
+
+        match self.syms.lookup(&full) {
+            Some(Variable(_, _, true) | ExternFunction(..) | UnfoldFunction(..)) => Some(owner),
+            _ => None,
+        }
+    }
+
     fn identifier(&mut self, token: &Token, id: &str) -> Result<Expr, String> {
         if id == "sizeof" {
             return self.sizeof();
+        }
+
+        if let Some(owner) = self.extension_owner_of(id) {
+            return self.extended_call(&owner, None, id, false);
         }
 
         let Some(sym) = self.syms.lookup(id) else {

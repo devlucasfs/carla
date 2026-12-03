@@ -2,7 +2,7 @@
 use crate::{command, command_fn, terminal::Command, versions::FIRST_VERSION_EVER};
 
 use std::{
-    env, ffi::{CString, c_char}, fs, process::Command as ProcessCommand, sync::mpsc, thread, time::Instant, io::{self, Write},
+    cell::RefCell, env, ffi::{CString, c_char}, fs, io::{self, Write}, process::Command as ProcessCommand, sync::mpsc, thread, time::Instant,
 };
 
 use colorize::AnsiColor;
@@ -12,6 +12,10 @@ use crate::{
         compiler_outputs::CompilerOutputs, eva::{Eva, EvaValue}, sys, uuid,
     },
 };
+
+thread_local! {
+    pub static BUILD_EXTENSOR: RefCell<String> = RefCell::new(String::new());
+}
 
 unsafe extern "C" {
     fn __morgana_build(
@@ -458,7 +462,6 @@ command_fn!(build(args) {
     for (index, (build, output_format, libs)) in jobs.iter().enumerate() {
         let mut symbols = Symbols::new();
         symbols.push_scope();
-        charsert::append(&mut symbols);
 
         let arch_os = match build {
             Build::Pattern(x) => {
@@ -493,6 +496,9 @@ command_fn!(build(args) {
         };
 
         let target_name = arch_os.clone();
+        BUILD_EXTENSOR.with(|t| *t.borrow_mut() = target_name.clone());
+
+        charsert::append(&mut symbols);
 
         let padded_output = format!(
             "{output_format:<output_width$}"

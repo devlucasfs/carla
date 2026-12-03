@@ -71,8 +71,11 @@ pub fn work(
                 Some(Box::from(ty.unwrap().clone()))
             };
 
+            let final_name = if is_fn { &abi::sym_name_by_abi(syms, name) }
+                             else { name };
+
             syms.push(
-                abi::sym_name_by_abi(syms, name),
+                &final_name,
                 Symbol::Variable(
                     def_type.clone(),
                     tk.kind == Sign || tk.kind == Walrus,
@@ -81,7 +84,7 @@ pub fn work(
             );
 
             Ok(Node::Declaration(Variable {
-                identifier: abi::sym_name_by_abi(syms, name),
+                identifier: final_name.clone(),
                 _type: def_type,
                 hopeless: !(tk.kind == Sign || tk.kind == Walrus),
             }))

@@ -966,11 +966,13 @@ impl Codegen {
                 },
 
                 (Extension(ty, block), _) => {
+                    sym.enter_extension(ty.clone());
                     let mut cgen = Codegen::new(block);
                     cgen.extending = Some(ty.clone());
 
                     let code = cgen.generate(sym, None);
                     morgana::write(self, &code);
+                    sym.leave_extension();
                 }
 
                 _ => {}
