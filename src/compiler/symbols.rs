@@ -1,7 +1,10 @@
-use std::backtrace::Backtrace;
+use std::{backtrace::Backtrace, collections::HashMap};
 
 use crate::{
-    compiler::patterns::{lambda::Arg, types::CarlaType},
+    compiler::patterns::{
+        lambda::Arg,
+        types::{CarlaType, Variadic},
+    },
     morgana::MorganaType,
     utils::compiler_outputs::CompilerOutputs,
 };
@@ -18,10 +21,50 @@ pub enum Symbol {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
+pub struct Signature {
+    pub fixed: Vec<CarlaType>,
+    pub variadic: Option<Variadic>,
+}
+
+impl Signature {
+    /// `dyn_len`: `args[0]` is the implicit `ulong N` and is skipped.
+    pub fn new(args: &[Arg], dyn_len: bool) -> Self {
+        let args = if dyn_len {
+            args.get(1..).unwrap_or(&[])
+        } else {
+            args
+        };
+
+        let mut sig = Signature::default();
+        for arg in args {
+            if arg.variadic.is_some() {
+                sig.variadic = arg.variadic.clone();
+                continue;
+            }
+
+            for _ in &arg.ids {
+                sig.fixed.push(arg.ty.as_ref().clone());
+            }
+        }
+        sig
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overload {
+    pub symbol: String,
+    pub ret: CarlaType,
+    pub sig: Signature,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Symbols {
     stack: Stack<Vec<(String, Symbol)>>,
     extending: Option<CarlaType>,
     loops: usize,
+    overloads: HashMap<String, Vec<Overload>>,
+    exporting: bool,
 }
 
 impl Symbols {
@@ -61,6 +104,43 @@ impl Symbols {
         out
     }
 
+    pub fn mark_export(&mut self) {
+        self.exporting = true;
+    }
+
+    pub fn exporting(&self) -> bool {
+        self.exporting
+    }
+
+    pub fn clear_export(&mut self) {
+        self.exporting = false;
+    }
+
+    pub fn overloads_of(&self, base: &str) -> Vec<Overload> {
+        self.overloads
+            .get(base)
+            .map(|all| {
+                all.iter()
+                    .filter(|o| self.lookup(&o.symbol).is_some())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn add_overload(&mut self, base: &str, overload: Overload) {
+        self.overloads
+            .entry(base.to_string())
+            .or_default()
+            .push(overload);
+    }
+
+    pub fn remove_overload(&mut self, base: &str, symbol: &str) {
+        if let Some(all) = self.overloads.get_mut(base) {
+            all.retain(|o| o.symbol != symbol);
+        }
+    }
+
     pub fn enter_loop(&mut self) {
         self.loops += 1;
     }
@@ -69,7 +149,6 @@ impl Symbols {
         self.loops = self.loops.saturating_sub(1);
     }
 
-    /// True while a `while` / `for` body is being parsed (where `break` / `continue` are valid).
     pub fn in_loop(&self) -> bool {
         self.loops > 0
     }

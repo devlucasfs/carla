@@ -2,9 +2,9 @@ use crate::compiler::{
     iterator::ContextIterator,
     nesting::Context::{self, Block, Common},
     node::Node,
-    patterns::{declaration, r#extern, lambda, types, using},
+    patterns::{declaration, export, r#extern, lambda, types, using},
     scanner::{
-        Keywords::{Extern, Fn, Using},
+        Keywords::{Export, Extern, Fn, Using},
         PBB::Brace,
         Token,
         TokenKind::Keyword,
@@ -19,7 +19,6 @@ pub fn work(
 ) -> Result<Node, String> {
     let err = "After extend you need a type";
 
-    // `extend [int32; N] { .. }`: an array type starts with a `[...]` block, not a token
     let ty = if let Some(array) = types::parse_array(syms, iterator)? {
         array
     } else {
@@ -71,6 +70,7 @@ fn parse_body(body: &[Context], syms: &mut Symbols) -> Result<Vec<Node>, String>
 
         let node = match tk.kind {
             Keyword(Fn) => lambda::work_in(tk, syms, &mut sub, true)?,
+            Keyword(Export) => export::work(tk, syms, &mut sub)?,
             Keyword(Using) => {
                 _ = using::work(tk, syms, &mut sub);
                 continue;
@@ -81,7 +81,7 @@ fn parse_body(body: &[Context], syms: &mut Symbols) -> Result<Vec<Node>, String>
             }
             _ => {
                 return Err(format!(
-                    "Only `using` and `fn` are allowed inside an extend block, found {:?}",
+                    "Only `using`, `export` and `fn` are allowed inside an extend block, found {:?}",
                     tk.kind
                 ));
             }

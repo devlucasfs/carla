@@ -233,6 +233,7 @@ impl Scanner {
     }
 
     fn push_file(&mut self, path: String, content_start: usize) {
+        self.line -= 1;
         self.file_stack.push(FileFrame {
             file: self.cur_file,
             line: self.line,

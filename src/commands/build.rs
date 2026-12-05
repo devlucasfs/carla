@@ -526,6 +526,8 @@ command_fn!(build(args) {
         let temp_file = format!("out.{}.morg", uuid::gen_hex(265));
         let morgana_temp = env::temp_dir().join(temp_file);
 
+        println!("{code}");
+
         if fs::write(&morgana_temp, code).is_err() {
             CompilerOutputs::fatal(
                 "Can't write temporary Morgana file."

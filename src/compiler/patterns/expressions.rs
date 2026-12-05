@@ -29,6 +29,7 @@ use crate::{
             },
         },
         symbols::{
+            Overload,
             Symbol::{self, BType, ExternFunction, TypeAlias, UnfoldFunction, Variable},
             Symbols,
         },
@@ -1122,6 +1123,166 @@ fn int_literal(v: i128, syms: &Symbols) -> Result<Expr, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Argument overload
+//
+// Several functions can share a name when their parameter lists differ
+// (`int add = fn(int a, int b)` and `float add = fn(float a, float b)`). Every function is
+// registered in `Symbols` as an `Overload` of its base symbol (see `declaration.rs`); the
+// first one keeps the plain symbol and the others get an `abi::overload_symbol` suffix.
+//
+// At a call site the arguments are parsed first and then matched against the overloads:
+//   * a name with a single function is not checked at all (same as before);
+//   * with more than one, each argument must be accepted WITHOUT `as` (see `arg_cost`) and
+//     the overload with the lowest total cost wins; a tie is an error;
+//   * the receiver (`self`) and the implicit `N` of `extend [T; N]` are not matched.
+//
+// Return type, emitted symbol and variadic packing all come from the chosen overload.
+// ---------------------------------------------------------------------------------------------
+
+/// How hard it is to pass `arg` to a parameter of type `param` without a cast
+/// (`None` = it can't be passed).
+///   0  exactly the same type
+///   1  integer literal that fits in `param`, or `nil` into a pointer
+///   2  a pointer into the generic pointer (or the generic pointer into a typed one)
+fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
+    let got = arg.ty();
+
+    if got.to_string() == param.to_string() {
+        return Some(0);
+    }
+
+    match arg {
+        Expr::Integer(v, _) if is_int_ty(param) && check_fits(*v, param).is_ok() => {
+            return Some(1)
+        }
+        Expr::Nil if is_ptr(param) => return Some(1),
+        _ => {}
+    }
+
+    let generic = |t: &CarlaType| is_untyped_ptr(t) || t.to_string() == "generic_ptr";
+    if is_ptr(&got) && is_ptr(param) && (generic(&got) || generic(param)) {
+        return Some(2);
+    }
+
+    None
+}
+
+/// Total cost of calling `ov` with `args`; `None` when it doesn't accept them.
+fn overload_cost(ov: &Overload, args: &[Expr]) -> Option<u32> {
+    let fixed = &ov.sig.fixed;
+
+    match &ov.sig.variadic {
+        None if args.len() != fixed.len() => return None,
+        Some(_) if args.len() < fixed.len() => return None,
+        _ => {}
+    }
+
+    let mut total = 0;
+    for (arg, param) in args.iter().zip(fixed) {
+        total += arg_cost(arg, param)?;
+    }
+
+    if let Some(kind) = &ov.sig.variadic {
+        // a function that isn't variadic always wins over one that is
+        total += 100;
+
+        for extra in &args[fixed.len()..] {
+            total += match kind {
+                Variadic::Any => 3,
+                Variadic::Typed(t) => arg_cost(extra, t)?,
+            };
+        }
+    }
+
+    Some(total)
+}
+
+fn describe_overload(label: &str, ov: &Overload) -> String {
+    let mut params: Vec<String> = ov.sig.fixed.iter().map(|t| t.to_string()).collect();
+
+    match &ov.sig.variadic {
+        Some(Variadic::Typed(t)) => params.push(format!("[]{}", t.to_string())),
+        Some(Variadic::Any) => params.push("[]any".to_string()),
+        None => {}
+    }
+
+    format!("{label}({}) -> {}", params.join(", "), ov.ret.to_string())
+}
+
+/// Picks the function that a call to `base` really invokes.
+/// `label` is how the user wrote the name (it is only used in error messages).
+/// Returns the symbol to call, its return type and the arguments (integer literals adapted
+/// to the parameter they fill).
+fn pick_overload(
+    syms: &Symbols,
+    base: &str,
+    label: &str,
+    ret: CarlaType,
+    args: Vec<Expr>,
+) -> Result<(String, CarlaType, Vec<Expr>), String> {
+    let all = syms.overloads_of(base);
+
+    match all.len() {
+        0 => return Ok((base.to_string(), ret, args)),
+        1 => return Ok((all[0].symbol.clone(), all[0].ret.clone(), args)),
+        _ => {}
+    }
+
+    let given = args
+        .iter()
+        .map(|a| a.ty().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let candidates = |list: &[&Overload]| {
+        list.iter()
+            .map(|o| format!("  {}", describe_overload(label, o)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let scored: Vec<(u32, &Overload)> = all
+        .iter()
+        .filter_map(|o| overload_cost(o, &args).map(|c| (c, o)))
+        .collect();
+
+    let Some(best) = scored.iter().map(|(c, _)| *c).min() else {
+        let every: Vec<&Overload> = all.iter().collect();
+        return Err(format!(
+            "no overload of `{label}` accepts ({given}) (there is no implicit conversion; \
+             use `as`). Candidates:\n{}",
+            candidates(&every)
+        ));
+    };
+
+    let winners: Vec<&Overload> = scored
+        .iter()
+        .filter(|(c, _)| *c == best)
+        .map(|(_, o)| *o)
+        .collect();
+
+    if winners.len() > 1 {
+        return Err(format!(
+            "the call `{label}({given})` is ambiguous (use `as` to choose). Candidates:\n{}",
+            candidates(&winners)
+        ));
+    }
+
+    let chosen = winners[0];
+
+    let args = args
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| match chosen.sig.fixed.get(i) {
+            Some(param) => adapt(a, param),
+            None => Ok(a),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok((chosen.symbol.clone(), chosen.ret.clone(), args))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Variadic calls
 //
 // A function whose last parameter is `[]T` / `[]any` takes any number (zero included) of extra
@@ -1353,6 +1514,9 @@ fn type_name(syms: &Symbols, ty: &CarlaType) -> Result<Expr, String> {
 
     let ret = symbol_ty(&full, sym)?;
     let receiver = self_ref(Expr::String(ty.to_string(), cstrz), true)?;
+
+    let label = format!("c_strz.{DEFAULT_TO_STRING}");
+    let (full, ret, _) = pick_overload(syms, &full, &label, ret, vec![])?;
 
     Ok(Expr::Call(full, vec![receiver], ret))
 }
@@ -1811,6 +1975,21 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn fn_ref_to(&self, label: &str, name: &str) -> Result<Expr, String> {
+        // an overloaded name has no single address; a single function may be exported
+        // (raw symbol, different from the ABI one)
+        let overloads = self.syms.overloads_of(name);
+        let name = match overloads.len() {
+            0 => name.to_string(),
+            1 => overloads[0].symbol.clone(),
+            n => {
+                return Err(format!(
+                    "can't take `::{label}`: it has {n} overloads and the address of an \
+                     overloaded function is ambiguous"
+                ))
+            }
+        };
+        let name = name.as_str();
+
         let Some(sym) = self.syms.lookup(name) else {
             return Err(format!("unknown symbol: '{label}'"));
         };
@@ -1982,6 +2161,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         let ret = symbol_ty(&full, sym)?;
         let args = self.arguments(&full)?;
 
+        let label = format!("{}.{member}", owner.to_string());
+        let (full, ret, args) = pick_overload(self.syms, &full, &label, ret, args)?;
+
         let mut args = pack_variadic(self.syms, &full, args)?;
 
         if let Some(receiver) = receiver {
@@ -2004,8 +2186,9 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn call(&mut self, id: &str, ret: CarlaType) -> Result<Expr, String> {
         let args = self.arguments(id)?;
-        let args = pack_variadic(self.syms, id, args)?;
-        Ok(Expr::Call(id.to_string(), args, ret))
+        let (name, ret, args) = pick_overload(self.syms, id, id, ret, args)?;
+        let args = pack_variadic(self.syms, &name, args)?;
+        Ok(Expr::Call(name, args, ret))
     }
 
     fn arguments(&mut self, id: &str) -> Result<Vec<Expr>, String> {

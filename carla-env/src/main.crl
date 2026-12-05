@@ -1,27 +1,8 @@
-..@import("sys");
-..@import("memory");
-..@import("strings");
-..@import("stdio");
-
-extend .[int; N] {
-    void print_messages = fn(self) {
-        let messages := .[string; 3] {
-            "Hello, world"::to_string(),
-            "i am the best"::to_string(),
-            "carla language"::to_string()
-        };
-
-        for ulong i : 0..N {
-            let j := self.*[i];
-            let msg := messages[j];
-            println(msg);
-        }
-    }
-}
+..@import("basic");
+const io := @import("stdio");
 
 @_start
 int main = fn() {
-    let order := .[int; 3] { 0, 0, 2 };
-    order.print_messages();
+    io.println("hello, world! I am Lucas Silveira, and i am 17");
     0
 }

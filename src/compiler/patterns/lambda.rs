@@ -14,18 +14,13 @@ use crate::{
             Token,
             TokenKind::{Arrow, Comma, Identifier, Keyword, Semi},
         },
-        symbols::Symbols,
+        symbols::{Signature, Symbols},
     },
     utils::pbb,
 };
 
-/// Name given to a variadic parameter written without one (`fn(int n, []string)`).
 const DEFAULT_VARIADIC_NAME: &str = "varargs";
-
 const VARIADIC_LAST: &str = "The variadic parameter (`[]T`) must be the last one";
-
-/// Name of the implicit length parameter of a function inside an
-/// `extend [T; N]` block.
 pub const IMPLICIT_LEN_NAME: &str = "N";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,9 +42,6 @@ pub struct Lambda {
     pub public: bool,
     pub no_mangled: bool,
     pub extension: bool,
-    /// The extended type is a dynamic array (`[T; N]`): `args[0]` is the implicit
-    /// `ulong N` (inserted by `work_in`), so the call order is `self, N, ...`.
-    /// Callers must inject it instead of expecting it from the user.
     pub dyn_len: bool,
     pub mutable: bool,
     pub args: Vec<Arg>,
@@ -210,9 +202,6 @@ pub fn parse_args(
     Ok(args)
 }
 
-/// `true` when we are inside an `extend` whose type is an array with a dynamic
-/// outermost dimension (`[T; N]`). Aliases are followed by `shape()`, and
-/// pointers to arrays don't count.
 fn extends_dynamic_array(syms: &Symbols, in_extend: bool) -> bool {
     if !in_extend {
         return false;
@@ -224,8 +213,6 @@ fn extends_dynamic_array(syms: &Symbols, in_extend: bool) -> bool {
     )
 }
 
-/// Parameters visible to a single-line body, in call order:
-/// `self`, then `args` (which already starts with the implicit `N` when present).
 fn typed_params(args: &[Arg], self_ty: Option<CarlaType>) -> Vec<(String, CarlaType)> {
     let mut params = Vec::new();
 
@@ -240,6 +227,88 @@ fn typed_params(args: &[Arg], self_ty: Option<CarlaType>) -> Vec<(String, CarlaT
     }));
 
     params
+}
+
+struct Header {
+    extension: bool,
+    mutable: bool,
+    dyn_len: bool,
+    args: Vec<Arg>,
+}
+
+fn parse_header(
+    ctx: &[Context],
+    syms: &mut Symbols,
+    in_extend: bool,
+) -> Result<Header, String> {
+    let mut iter = ContextIterator::new(ctx, 0);
+    let (extension, mutable) = parse_self(&mut iter, in_extend)?;
+    let mut args = parse_args(&mut iter, syms)?;
+
+    let dyn_len = extends_dynamic_array(syms, in_extend);
+    if dyn_len {
+        if args
+            .iter()
+            .any(|a| a.ids.iter().any(|id| id == IMPLICIT_LEN_NAME))
+        {
+            return Err(format!(
+                "`{IMPLICIT_LEN_NAME}` is the implicit length of the extended array and can't be used as a parameter name"
+            ));
+        }
+
+        let ulong = CarlaType::named("ulong", syms)
+            .ok_or("extending a dynamic array needs the `ulong` type in scope")?;
+
+        args.insert(
+            0,
+            Arg {
+                ids: vec![IMPLICIT_LEN_NAME.to_string()],
+                ty: Box::new(ulong),
+                variadic: None,
+            },
+        );
+    }
+
+    Ok(Header {
+        extension,
+        mutable,
+        dyn_len,
+        args,
+    })
+}
+
+fn read_signature(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<Signature, String> {
+    let err = "After a fn you need to use a parenthesis context block with arguments";
+
+    let Some(Common(_fn)) = iterator.next() else {
+        return Err(err.into());
+    };
+
+    let Some(Block(block, ctx)) = iterator.next() else {
+        return Err(err.into());
+    };
+
+    if block != &Paren {
+        return Err(err.into());
+    }
+
+    let in_extend = syms.extending().is_some();
+    let header = parse_header(ctx.as_slice(), syms, in_extend)?;
+
+    Ok(Signature::new(&header.args, header.dyn_len))
+}
+
+pub fn peek_signature(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<Signature, String> {
+    let backup = iterator.position();
+    let signature = read_signature(syms, iterator);
+    iterator.def(backup);
+    signature
 }
 
 pub fn work(
@@ -265,35 +334,12 @@ pub fn work_in(
         return Err(err);
     }
 
-    let mut iter = ContextIterator::new(ctx.as_slice(), 0);
-    let (extension, mutable) = parse_self(&mut iter, in_extend)?;
-    let mut args = parse_args(&mut iter, syms)?;
-
-    // Extending `[T; N]`: the function gets an implicit `ulong N` as its first
-    // argument (`self`, when present, is still passed before it).
-    let dyn_len = extends_dynamic_array(syms, in_extend);
-    if dyn_len {
-        if args
-            .iter()
-            .any(|a| a.ids.iter().any(|id| id == IMPLICIT_LEN_NAME))
-        {
-            return Err(format!(
-                "`{IMPLICIT_LEN_NAME}` is the implicit length of the extended array and can't be used as a parameter name"
-            ));
-        }
-
-        let ulong = CarlaType::named("ulong", syms)
-            .ok_or("extending a dynamic array needs the `ulong` type in scope")?;
-
-        args.insert(
-            0,
-            Arg {
-                ids: vec![IMPLICIT_LEN_NAME.to_string()],
-                ty: Box::new(ulong),
-                variadic: None,
-            },
-        );
-    }
+    let Header {
+        extension,
+        mutable,
+        dyn_len,
+        args,
+    } = parse_header(ctx.as_slice(), syms, in_extend)?;
 
     match iterator.next() {
         Some(Common(semi)) if semi.kind == Semi => Ok(Function(Lambda {
