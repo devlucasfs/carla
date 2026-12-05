@@ -299,7 +299,7 @@ command_fn!(build(args) {
     entry:         String = "main",
     libs:          String = "libs",
     output_format: String = "output-format",
-    @bool morgana_bypass = "mw",
+    @bool morgana_bypass  = "mw",
 } => {
     let Ok(current_dir) = env::current_dir() else {
         CompilerOutputs::fatal("Can't read the current directory.");
@@ -525,8 +525,6 @@ command_fn!(build(args) {
 
         let temp_file = format!("out.{}.morg", uuid::gen_hex(265));
         let morgana_temp = env::temp_dir().join(temp_file);
-
-        println!("{code}");
 
         if fs::write(&morgana_temp, code).is_err() {
             CompilerOutputs::fatal(
