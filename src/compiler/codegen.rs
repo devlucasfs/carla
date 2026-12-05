@@ -503,9 +503,8 @@ impl Codegen {
                 let mut d = defers.clone();
 
                 while let Some(defer) = d.pop() {
-                    let mut s = sym.clone();
                     let mut morg =
-                        MorganaExpr::new(MorganaContext::Declaration, &mut s);
+                        MorganaExpr::new(MorganaContext::Declaration, sym);
 
                     morg.registers = r.registers.clone();
 
@@ -617,9 +616,8 @@ impl Codegen {
                 }
 
                 (Declaration(decl), Some(Expression(expr, _))) => {
-                    let mut s = sym.clone();
                     let mut morg =
-                        MorganaExpr::new(MorganaContext::Declaration, &mut s);
+                        MorganaExpr::new(MorganaContext::Declaration, sym);
 
                     morg.registers = self.registers.clone();
 
@@ -628,6 +626,11 @@ impl Codegen {
                     morg.allow_bind = true;
 
                     let (result, ty) = morg.to_morgana(&expr.clone());
+
+                    // Solta o empréstimo de `sym` antes de mexer nele abaixo.
+                    let mut out = std::mem::take(&mut morg.out);
+                    let result_register = morg.result_register.take();
+
                     self.nodes.remove(0);
 
                     let irty = ty.to_morgana();
@@ -655,13 +658,11 @@ impl Codegen {
                     }
 
                     let is_register = if let Some((reg, slice, start)) =
-                        morg.result_register.take()
+                        result_register
                     {
-                        if let Some(relative_end) =
-                            morg.out[start..].find('\n')
-                        {
+                        if let Some(relative_end) = out[start..].find('\n') {
                             let end = start + relative_end + 1;
-                            morg.out.replace_range(start..end, "");
+                            out.replace_range(start..end, "");
                         }
 
                         self.registers.insert(
@@ -675,7 +676,7 @@ impl Codegen {
                         false
                     };
 
-                    morgana::write(self, &morg.out);
+                    morgana::write(self, &out);
 
                     if !is_register {
                         self.emit(ir_declare(
@@ -687,9 +688,8 @@ impl Codegen {
                 }
 
                 (Expression(expr, is_eof), _) => {
-                    let mut s = sym.clone();
                     let mut morg =
-                        MorganaExpr::new(MorganaContext::Declaration, &mut s);
+                        MorganaExpr::new(MorganaContext::Declaration, sym);
 
                     morg.registers = self.registers.clone();
 
@@ -821,9 +821,8 @@ impl Codegen {
                 (Node::Assign(a), _) => self.assign(sym, &a),
 
                 (STMTReturn(expr), _) => {
-                    let mut s = sym.clone();
                     let mut morg =
-                        MorganaExpr::new(MorganaContext::Declaration, &mut s);
+                        MorganaExpr::new(MorganaContext::Declaration, sym);
 
                     morg.registers = self.registers.clone();
 
@@ -1014,10 +1013,9 @@ impl Codegen {
         t
     }
 
-    fn eval(&mut self, sym: &Symbols, expr: &Compiled) -> (String, CarlaType) {
-        let mut s = sym.clone();
+    fn eval(&mut self, sym: &mut Symbols, expr: &Compiled) -> (String, CarlaType) {
         let mut morg =
-            MorganaExpr::new(MorganaContext::Declaration, &mut s);
+            MorganaExpr::new(MorganaContext::Declaration, sym);
 
         morg.registers = self.registers.clone();
 
@@ -1028,7 +1026,7 @@ impl Codegen {
         (value, ty)
     }
 
-    fn eval_cond(&mut self, sym: &Symbols, expr: &Compiled) -> String {
+    fn eval_cond(&mut self, sym: &mut Symbols, expr: &Compiled) -> String {
         let (value, ty) = self.eval(sym, expr);
         self.as_name(&value, &ty)
     }
@@ -1093,7 +1091,7 @@ impl Codegen {
         }
     }
 
-    fn bind(&mut self, sym: &Symbols, b: &Binding) {
+    fn bind(&mut self, sym: &mut Symbols, b: &Binding) {
         let (value, _) = self.eval(sym, &b.value);
 
         if b.names.len() == 1 {
@@ -1405,7 +1403,7 @@ impl Codegen {
         sym.pop_scope();
     }
 
-    fn assign(&mut self, sym: &Symbols, a: &Assign) {
+    fn assign(&mut self, sym: &mut Symbols, a: &Assign) {
         match &a.target {
             Target::Var(name) => {
                 let (value, _) = self.eval(sym, &a.value);
