@@ -1,8 +1,13 @@
 ..@import("basic");
-const io := @import("stdio");
+..@import("stdio");
 
 @_start
 int main = fn() {
-    io.println("hello, world! I am Lucas Silveira, and i am 17");
-    0
+    let out := out_init(4096, false);
+    print(out, "x = ");
+    print(out, 12);
+    println(out, "!");
+    printf(out, "a=% b=%\n", 1, "oi");
+    flush(out);
+    deinit(out);
 }
