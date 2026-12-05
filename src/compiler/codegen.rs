@@ -515,7 +515,8 @@ impl Codegen {
             };
 
         while !self.nodes.is_empty() {
-            match (self.nodes.remove(0), self.nodes.clone().first()) {
+            let next = self.nodes.get(1).cloned();
+            match (self.nodes.remove(0), next.as_ref()) {
                 (Nop, _) => {}
 
                 (Node::Export, _) => self.emit("export"),
