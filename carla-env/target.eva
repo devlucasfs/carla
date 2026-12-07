@@ -18,7 +18,7 @@ constexpr: "core/constexpr.lua"
 '
 ' You can specify multiple targets to cross-compile the same codebase
 ' for different platforms in a single build.
-artifacts: [ "auto" ]
+artifacts: [ "llvm-gnu" ]
 
 @precompiler
 ' Carla ships with a built-in precompiler that handles the

@@ -1,8 +1,11 @@
-const io := @import("stdio");
+..@import("stdio");
+
+extern int puts = fn(generic_ptr ptr);
 
 @_start
 int main = fn() {
-    let language := "Carla";
-    io.printf("Hello, World 100%% made in %!\n", language);
+    let out := out_buff.init(BUFF_SZ, true);
+    defer out.deinit();
+    puts("Hello, world");
     0
 }

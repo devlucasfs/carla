@@ -54,6 +54,8 @@ local Linux, Windows, Darwin, BSD, Solaris, AIX, QNX, Fuchsia, Redox, Haiku, Hur
     "riot",       -- RIOT embedded operating system
     "no_os"       -- No operating system; bare-metal execution
 
+local llvm = "llvm"
+
 -- CPU architectures
 local x86, i386, i486, i586, i686, x86_64, amd64, x86_64h, x86_64_v2, x86_64_v3, x86_64_v4 =
     "x86",       -- Generic 32-bit x86 architecture
@@ -276,3 +278,7 @@ local cpu, gpu, mcu, dsp, fpga, npu, tpu, accelerator, coprocessor =
     "tpu",         -- Tensor processing unit
     "accelerator", -- Generic hardware accelerator
     "coprocessor"  -- Auxiliary processor
+
+local musl, gnu =
+    "musl",        -- Musl ABI
+    "gnu"          -- GNU ABI (Glibc)

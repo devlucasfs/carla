@@ -468,7 +468,7 @@ command_fn!(build(args) {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os = '{arch}', '{}'",
+                    "local arch, os, libc = '{arch}', '{}', '{0}'",
                     if os.is_empty() {
                         String::from("none")
                     } else {
