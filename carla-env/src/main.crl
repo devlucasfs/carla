@@ -1,9 +1,24 @@
-..@import("stdio");
+..@import("basic");
+const io := @import("stdio");
+const req := @import("net/request");
 
 @_start
 int main = fn() {
-    let out := out_buff.init(BUFF_SZ, true);
-    defer out.deinit();
-    puts("Hello, world");
-    0
+    let client := req.http_client.init();
+    defer client.deinit();
+
+    if var result, e := client.connect("localhost", 3000); e != nullptr {
+        io.println(e.what());
+    }
+
+    let payload :=  "GET / HTTP/1.1\r"    \
+                    "Host: 127.0.0.1\r" \
+                    "Connection: close\r" \
+                    "\r\n"::to_string();
+
+    client.send(payload);
+    let buff := .[byte; 2048] {::};
+    buff.read_http(&client);
+
+    io.printf("Response: %\n", .(&buff[0] as c_strz));
 }

@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use crate::{
     compiler::{
         node::Node::{
-            self, Declaration, Declare, Expression, Extension, Function, Nop, STMTDefer,
+            self, Declaration, Declare, Expression, Extension, Function, Namespace, Nop, STMTDefer,
             STMTReturn, STMTReturnTuple, Unfoldable,
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
-                BinOp, Compiled, Expr, Operand, Step, StepOp, register_signature,
+                BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
             }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::LambdaRunner, reg::{Loc, Slice}, types::CarlaType, unfold::Unfold, while_loop::WhileLoop,
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
@@ -363,7 +363,45 @@ impl<'a> MorganaExpr<'a> {
                 (t, s.ty.clone())
             }
 
-            _ => todo!(),
+            StepOp::Unary(op, a) => {
+                let (v, ty) = self.value(a)?;
+                let x = self.as_name(&v, &ty);
+                let irty = s.ty.to_morgana();
+
+                let (name, lhs, rhs) = match op {
+                    UnOp::Neg => {
+                        let zero = self.as_name("0", &s.ty);
+                        (binop_name(BinOp::Sub), zero, x)
+                    }
+                    UnOp::Not => {
+                        let mask = if s.ty.to_string() == "bool" {
+                            "1".to_string()
+                        } else {
+                            match &irty {
+                                MorganaType::UInteger(bits) => {
+                                    // 0 = tamanho de palavra (64)
+                                    let bits = if *bits == 0 { 64 } else { *bits as u32 };
+                                    (u128::MAX >> (128 - bits)).to_string()
+                                }
+                                _ => "-1".to_string(),
+                            }
+                        };
+                        let mask = self.as_name(&mask, &s.ty);
+                        (binop_name(BinOp::BitXor), x, mask)
+                    }
+                };
+
+                let t = self.fresh();
+                self.line(morgana::ir_binary(&t, name, is_signed(&irty), &lhs, &rhs));
+
+                (t, s.ty.clone())
+            }
+
+            StepOp::Alloc => {
+                let t = self.fresh();
+                self.line(morgana::ir_alloc(&t, &s.ty.to_morgana()));
+                (t, s.ty.clone())
+            }
         };
 
         self.vals.insert(s.id, (val, ty));
@@ -973,6 +1011,16 @@ impl Codegen {
                     let code = cgen.generate(sym, None);
                     morgana::write(self, &code);
                     sym.leave_extension();
+                }
+
+                (Namespace(path, block), _) => {
+                    // Reenters the namespace so the bodies compiled here (`Lambda::Scope`)
+                    // resolve their siblings, exactly as they did when they were parsed.
+                    let code = sym.with_namespace(&path, |sym| {
+                        let mut cgen = Codegen::new(block);
+                        cgen.generate(sym, None)
+                    });
+                    morgana::write(self, &code);
                 }
 
                 _ => {}

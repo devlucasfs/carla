@@ -5,7 +5,7 @@ use crate::{
         BinOP::{
             Different, Equals, Greater, GreaterEqual, IterConcat, IterConcatEq, Less, LessEqual,
         }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{
-            As, Break, Const, Constexpr, Continue, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Reg, RegOk, Return, Syscall, Unfold, Using, Var, While,
+            As, Break, Const, Constexpr, Continue, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Namespace, Reg, RegOk, Return, SetSymbol, Syscall, Unfold, Using, Var, While,
         }, MathOp::{IntDiv, Minus, Mod, Plus, Slash, Star}, PBB::{Brace, Bracket, Paren}, TokenKind::{
             And, Arrow, Bang, BinaryLiteral, BinaryOperator, BitOperator, Bool, Close, Colon,
             Comma, CompoundAssign, Dec, Dot, DoubleColon, Float, Hexa, Identifier, Inc, Integer,
@@ -31,6 +31,8 @@ pub enum Keywords {
     Defer,
     Extern,
     Export,
+    Namespace,
+    SetSymbol,
     For,
     Fn,
     While,
@@ -109,7 +111,6 @@ pub enum TokenKind {
     Float(f64),
     Close(PBB),
     Hexa(i128),
-    /// `0b0101`: the value and how many binary digits were written (`0b01` has 2).
     BinaryLiteral(i128, u32),
     Bool(bool),
     Open(PBB),
@@ -130,7 +131,6 @@ pub enum TokenKind {
     Or,
 }
 
-/// Índice na tabela de paths (`FILES`).
 pub type FileId = u32;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,11 +141,8 @@ pub struct Token {
     pub file: FileId,
 }
 
-/// Tabela única de paths, vive no módulo do scanner. Cada path é guardado uma vez só
-/// (leak intencional: os paths vivem até o fim do compilador) e o `Token` guarda só o `FileId`.
 static FILES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-/// Registra um path e devolve o id. Busca linear: um `HashMap<String, _>` guardaria o path 2x.
 pub fn intern_file(path: &str) -> FileId {
     let mut files = FILES.lock().unwrap();
     if let Some(pos) = files.iter().position(|p| *p == path) {
@@ -155,12 +152,10 @@ pub fn intern_file(path: &str) -> FileId {
     (files.len() - 1) as FileId
 }
 
-/// Path do arquivo de um `FileId`, sem copiar.
 pub fn file_path(id: FileId) -> &'static str {
     FILES.lock().unwrap()[id as usize]
 }
 
-/// Estado salvo por um `@pushfile`, restaurado no `@popfile`.
 #[derive(Debug, Clone)]
 struct FileFrame {
     file: FileId,
@@ -203,8 +198,10 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
         "return" => Some(Return),
         "extern" => Some(Extern),
         "syscall!" => Some(Syscall),
+        "set_symbol!" => Some(SetSymbol),
         "extend" => Some(Extend),
         "export" => Some(Export),
+        "namespace" => Some(Namespace),
         "unfold" => Some(Unfold),
         "while" => Some(While),
         "using" | "ns_using" => Some(Using),
@@ -263,6 +260,10 @@ impl Scanner {
             .filter(|b| (**b & 0xC0) != 0x80)
             .count() as isize
             + 1
+    }
+
+    fn reduce_line(&mut self) {
+        self.line -= 1;
     }
 
     fn newline(&mut self, idx: usize) {
@@ -710,6 +711,38 @@ impl Scanner {
                     }
                     "@popfile" => {
                         self.pop_file(self.tok_start);
+                        continue;
+                    }
+                    "@dec" => {
+                        while i < self.bytes.len() && matches!(self.bytes[i], b' ' | b'\t') {
+                            i += 1;
+                        }
+
+                        let start = i;
+                        while i < self.bytes.len()
+                            && (self.bytes[i].is_ascii_alphanumeric() || self.bytes[i] == b'_')
+                        {
+                            i += 1;
+                        }
+
+                        if &self.bytes[start..i] != b"line" {
+                            self.fatal_at(
+                                self.tok_start,
+                                "Expected `line` after @dec (e.g. `@dec line`)",
+                            );
+                            unreachable!();
+                        }
+
+                        if self.bytes.get(i) == Some(&b'\r') && self.bytes.get(i + 1) == Some(&b'\n') {
+                            i += 1;
+                        }
+
+                        if self.bytes.get(i) == Some(&b'\n') {
+                            i += 1;
+                        }
+
+                        self.line_start = i;
+                        self.reduce_line();
                         continue;
                     }
                     "runa" if self.bytes.get(i) == Some(&b':') => {

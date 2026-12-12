@@ -233,9 +233,11 @@ pub fn parse(
         _ => return Err(EXPECTED.into()),
     };
 
-    if matches!(ty.to_morgana(), MorganaType::Tuple(_)) {
+    if matches!(ty.to_morgana(), MorganaType::Tuple(_))
+        && !matches!(it.peek(), Some(Common(tk)) if tk.kind == Sign)
+    {
         return Err(format!(
-            "assigning isn't supported yet: `{}` is a struct/tuple (`store` is scalar only)",
+            "only `=` works on `{}`, which is a struct/tuple",
             ty.to_string()
         ));
     }

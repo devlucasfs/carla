@@ -12,6 +12,7 @@ use crate::{
         node::Node::{self, Expression},
         patterns::{
             lambda::Arg,
+            namespace,
             reg::{self, Loc, Slice},
             types::{self, Base, CarlaType, Variadic, ANY_DIM},
         },
@@ -23,7 +24,7 @@ use crate::{
             PBB::{Brace, Bracket, Paren},
             Token,
             TokenKind::{
-                self, And, Bang, BinaryOperator, BitOperator, Bool, Comma, DoubleColon, Dot,
+                self, And, Arrow, Bang, BinaryOperator, BitOperator, Bool, Comma, DoubleColon, Dot,
                 Float, Hexa, Identifier, Integer, Keyword, MathOperator, Nil, Octal, Or, Semi,
                 String as Str,
             },
@@ -173,6 +174,7 @@ pub enum Expr {
     RegSliceGet(Loc, Slice, CarlaType),
     TempRef(Box<Expr>, CarlaType),
     Pack(Vec<Expr>, CarlaType),
+    Uninit(CarlaType),
 }
 
 impl Expr {
@@ -195,7 +197,8 @@ impl Expr {
             | Expr::RegSlice(_, _, t)
             | Expr::RegSliceGet(_, _, t)
             | Expr::TempRef(_, t)
-            | Expr::Pack(_, t) => t.clone(),
+            | Expr::Pack(_, t)
+            | Expr::Uninit(t) => t.clone(),
         }
     }
 
@@ -263,6 +266,7 @@ pub enum StepOp {
     RegSliceRead(Loc, Slice),
     Logical(BinOp, Operand, Vec<Step>, Operand),
     Pack(Vec<Operand>),
+    Alloc,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -386,6 +390,7 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
         Expr::Reg(r, t) => emit(out, t, StepOp::RegRead(r.clone())),
         Expr::RegSliceGet(r, s, t) => emit(out, t, StepOp::RegSliceRead(r.clone(), *s)),
         Expr::RegSlice(..) => unreachable!("a bare reg slice is rejected by the parser"),
+        Expr::Uninit(t) => emit(out, t, StepOp::Alloc),
         literal => Operand::Const(literal.clone()),
     }
 }
@@ -417,13 +422,10 @@ fn is_ptr(t: &CarlaType) -> bool {
         }
 }
 
-/// `true` for the generic pointer with no pointee (what `nil` has as its type).
 fn is_untyped_ptr(t: &CarlaType) -> bool {
     t.levels > 0 && t.base.is_none() && t.tuple.is_empty()
 }
 
-/// `true` when `t` is the function-reference type (`fn_ref`), compared by its own name so
-/// it never gets mixed up with the generic pointer it is built on.
 fn is_fn_ref(t: &CarlaType) -> bool {
     t.to_string() == DEFAULT_FN_REF
 }
@@ -449,8 +451,6 @@ fn is_word(t: &CarlaType) -> bool {
         )
 }
 
-/// A function can only be turned into a `fn_ref` when it returns `void` or something that the
-/// cast rules already treat like a pointer (a pointer or a 64-bit integer, see `cast_allowed`).
 fn check_fn_ref_target(id: &str, ret: &CarlaType) -> Result<(), String> {
     if is_void(ret) || is_ptr(ret) || is_word(ret) {
         return Ok(());
@@ -524,7 +524,6 @@ fn type_binary(
     }
 
     if matches!(op, BinOp::Eq | BinOp::Ne) && is_ptr(l) && is_ptr(r) {
-        // A `fn_ref` is only comparable with another `fn_ref` (or `nil`); anything else needs `as`.
         if is_fn_ref(l) != is_fn_ref(r) && !is_untyped_ptr(l) && !is_untyped_ptr(r) {
             return Err(format!(
                 "can't compare `{}` with `{}` (a `fn_ref` only compares with another `fn_ref`; \
@@ -785,6 +784,17 @@ fn make_deref(x: Expr) -> Result<Expr, String> {
     // (`pointee` keeps its `dim`). Nothing is copied here: `make_index` reads the elements
     // through the pointer, and `p.*.f()` passes `p` as `self`.
     Ok(Expr::Deref(Box::new(x), pointee))
+}
+
+/// `true` when the pointer points into a temporary slot (`TempRef`), directly or through
+/// casts and offsets (e.g. the element of a temporary array).
+fn points_into_temp(ptr: &Expr) -> bool {
+    match ptr {
+        Expr::TempRef(..) => true,
+        Expr::Cast(inner, _) => points_into_temp(inner),
+        Expr::Binary(BinOp::Add | BinOp::Sub, base, _, _) => points_into_temp(base),
+        _ => false,
+    }
 }
 
 /// Stride in bytes of one element of type `t`, used to scale `ptr + n` / `ptr - n` / `ptr[n]`.
@@ -1061,6 +1071,46 @@ fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
     make_deref(make_ptr_offset(BinOp::Add, base, index, syms)?)
 }
 
+/// `p -> i`: pointer to field `i` of the tuple `p` points to. Nothing is read or copied,
+/// so `p -> i .*` reads or writes the real field.
+fn make_field_ptr(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String> {
+    let pty = ptr.ty();
+    let not_tuple = || format!("`->` needs a pointer to a tuple, found `{}`", pty.to_string());
+
+    let mut pointee = as_pointer(&pty).ok_or_else(not_tuple)?;
+    pointee.levels -= 1;
+    if pointee.levels != 0 {
+        return Err(not_tuple());
+    }
+
+    let items = pointee.tuple_items().ok_or_else(not_tuple)?;
+    let i = usize::try_from(index)
+        .ok()
+        .filter(|i| *i < items.len())
+        .ok_or_else(|| {
+            format!("field {index} is out of bounds for a tuple with {} fields", items.len())
+        })?;
+
+    let offset = tuple_offsets(&items)?[i];
+    let field_ptr = items[i].pointer_to();
+
+    let address = if offset == 0 {
+        ptr
+    } else {
+        if matches!(ptr, Expr::Pointer(..)) {
+            return Err(
+                "`&variable -> i` isn't supported yet for i > 0; keep the pointer in a variable first"
+                    .into(),
+            );
+        }
+        // the offset is already in bytes, so it must not be scaled by `make_ptr_offset`
+        let bytes = Expr::Integer(offset, builtin(syms, DEFAULT_SYSCALL_RET)?);
+        Expr::Binary(BinOp::Add, Box::new(ptr), Box::new(bytes), pty.clone())
+    };
+
+    make_cast(address, field_ptr)
+}
+
 /// Builds the `self` argument of an extended call: always a POINTER to the receiver.
 ///
 /// * a variable          -> `&variable`
@@ -1105,14 +1155,6 @@ fn symbol_ty(id: &str, sym: &Symbol) -> Result<CarlaType, String> {
         Variable(None, _, _) => Err(format!("variable '{id}' doesn't have a type yet")),
         ExternFunction(ret, _) | UnfoldFunction(ret, _) => Ok((**ret).clone()),
         _ => Err(format!("'{id}' isn't a value")),
-    }
-}
-
-fn pointer_ty(id: &str, sym: &Symbol) -> Result<CarlaType, String> {
-    match sym {
-        Variable(Some(t), _, false) => Ok(t.pointer_to()),
-        Variable(None, _, false) => Err(format!("variable '{id}' doesn't have a type yet")),
-        _ => Ok(CarlaType::untyped_ptr()),
     }
 }
 
@@ -1545,6 +1587,11 @@ fn build_constructor(
         ));
     }
 
+    // `{ :: }`: only allocates, without initial values
+    if matches!(body, [Common(t)] if t.kind == DoubleColon) {
+        return Ok(Expr::Uninit(ty.as_tuple()));
+    }
+
     let parts = split_commas(body)?;
     let (expected, found) = (shape.len(), parts.len() as i128);
 
@@ -1632,6 +1679,7 @@ pub fn starts_with(kind: &TokenKind) -> bool {
             | Dot
             | Bool(_)
             | BitOperator(AND)
+            | And
             | Integer(_)
             | Hexa(_)
             | Octal(_)
@@ -1822,6 +1870,16 @@ impl<'a, 'c> Parser<'a, 'c> {
                 continue;
             }
 
+            if self.at(&Arrow) {
+                self.it.next();
+                let index = match self.next_token().map(|tk| &tk.kind) {
+                    Some(Integer(i)) => *i,
+                    _ => return Err("Expected a field number after `->` (e.g. `p -> 0`)".into()),
+                };
+                lhs = make_field_ptr(lhs, index, self.syms)?;
+                continue;
+            }
+
             if self.at_bracket() {
                 let Some(Block(_, inner)) = self.it.next() else {
                     unreachable!("at_bracket just saw a block");
@@ -1848,6 +1906,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             MathOperator(Minus) => make_unary(UnOp::Neg, self.expr(bp::PREFIX)?),
             Bang => make_unary(UnOp::Not, self.expr(bp::PREFIX)?),
             BitOperator(AND) => self.address_of(),
+            And => self.address_of_temp(),
 
             // `|int32, bool| { 12, false }`
             BitOperator(OR) => {
@@ -1902,18 +1961,67 @@ impl<'a, 'c> Parser<'a, 'c> {
         build_constructor(self.syms, &ty, body.as_slice())
     }
 
+    /// `&place`: the address of something that already has one (a variable, `p.*`, `p[i]`)
+    /// or of a function. Temporary values are refused: they need `&&`.
+    ///
+    /// Postfix operators bind tighter than `&`, so `&p[i]` is `&(p[i])`.
     fn address_of(&mut self) -> Result<Expr, String> {
-        let Some(id) = self.next_identifier() else {
-            return Err("Expected an identifier after a & (pointer operator)".into());
+        let head = match self.it.next() {
+            None => return Err("Expected a value after `&` (pointer operator)".into()),
+            Some(Block(Paren, inner)) => self.group(inner)?,
+            Some(Common(tk)) => match &tk.kind {
+                // `&f` / `&ns.f` (no parentheses) is the address of the function, not a call
+                Identifier(id) if id != "sizeof" && self.extension_owner_of(id).is_none() => {
+                    let (name, label) = self.resolve_name(id)?;
+                    if !matches!(self.it.peek(), Some(Block(Paren, _))) {
+                        match self.syms.lookup(&name) {
+                            Some(Variable(_, _, true) | ExternFunction(..)) => {
+                                return Ok(Expr::Pointer(name, CarlaType::untyped_ptr()))
+                            }
+                            Some(UnfoldFunction(..)) => {
+                                return Err(format!(
+                                    "can't take `&{label}`: `unfold` functions have no address"
+                                ))
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.named_value(tk, &name, &label)?
+                }
+                _ => self.prefix(tk)?,
+            },
+            Some(_) => return Err("unexpected block after `&`".into()),
         };
-        let Some(sym) = self.syms.lookup(id) else {
-            return Err(format!("{id} was not found"));
-        };
-        if !can_make_ptr(sym) {
-            return Err(format!("you can't make a pointer of {id}"));
+
+        match self.postfix(head)? {
+            Expr::Var(name, ty) => Ok(Expr::Pointer(name, ty.pointer_to())),
+            // `&(*p)` is just `p`: nothing is read or copied
+            Expr::Deref(ptr, _) if !points_into_temp(&ptr) => Ok(*ptr),
+            Expr::RegSlice(..) => Err(BARE_SLICE.into()),
+            other => Err(format!(
+                "`&` can't take the address of a temporary value of type `{}`; use `&&`",
+                other.ty().to_string()
+            )),
         }
-        let ty = pointer_ty(id, sym)?;
-        Ok(Expr::Pointer(id.to_string(), ty))
+    }
+
+    /// `&&value`: puts a temporary value in a slot and yields the address of that slot.
+    fn address_of_temp(&mut self) -> Result<Expr, String> {
+        match self.expr(bp::PREFIX)? {
+            Expr::Var(name, _) => Err(format!(
+                "`{name}` is a variable, not a temporary value; use `&{name}`"
+            )),
+            // e.g. `&&make_array()[1]`: the pointer already points into the temporary
+            Expr::Deref(ptr, _) if points_into_temp(&ptr) => Ok(*ptr),
+            Expr::Deref(..) => Err("this value isn't a temporary; use `&`".into()),
+            value => {
+                let ty = value.ty();
+                if is_void(&ty) {
+                    return Err("can't take the address of a `void` value".into());
+                }
+                Ok(Expr::TempRef(Box::new(value), ty.pointer_to()))
+            }
+        }
     }
 
     fn fn_address(&mut self) -> Result<Expr, String> {
@@ -1932,19 +2040,20 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self.fn_ref_to(&label, &full);
         };
 
-        let Some(sym) = self.syms.lookup(id) else {
-            return Err(format!("unknown symbol: '{id}'"));
+        let (name, label) = self.resolve_name(id)?;
+        let Some(sym) = self.syms.lookup(&name) else {
+            return Err(format!("unknown symbol: '{label}'"));
         };
 
         if matches!(sym, BType(_) | TypeAlias(_)) {
-            return self.type_fn_address(token);
+            let owner = self.type_of(token, &name, &label)?;
+            return self.type_fn_address(owner);
         }
 
-        self.fn_ref_to(id, id)
+        self.fn_ref_to(&label, &name)
     }
 
-    fn type_fn_address(&mut self, token: &Token) -> Result<Expr, String> {
-        let owner = types::parse_path(token, self.syms, self.it)?;
+    fn type_fn_address(&mut self, owner: CarlaType) -> Result<Expr, String> {
         let err = || {
             format!(
                 "Expected `::{0}.function` to take the address of an extended function of `{0}`",
@@ -2013,15 +2122,17 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn fn_call(&mut self) -> Result<Expr, String> {
         let err = "Expected a `fn_ref` variable after `fn` (e.g. `fn callback(...)`)";
-        let Some(id) = self.next_identifier() else {
+        let Some(raw) = self.next_identifier() else {
             return Err(err.into());
         };
-        let Some(sym) = self.syms.lookup(id) else {
+        let (name, id) = self.resolve_name(raw)?;
+        let id = id.as_str();
+        let Some(sym) = self.syms.lookup(&name) else {
             return Err(format!("unknown symbol: '{id}'"));
         };
 
         let callee = match sym {
-            Variable(Some(t), _, false) => Expr::Var(id.to_string(), (**t).clone()),
+            Variable(Some(t), _, false) => Expr::Var(name.clone(), (**t).clone()),
             Variable(None, _, false) => {
                 return Err(format!("variable '{id}' doesn't have a type yet"))
             }
@@ -2064,30 +2175,60 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self.extended_call(&owner, None, id, false);
         }
 
-        let Some(sym) = self.syms.lookup(id) else {
-            return Err(format!("unknown symbol: '{id}'"));
+        let (name, label) = self.resolve_name(id)?;
+        self.named_value(token, &name, &label)
+    }
+
+    /// The real symbol behind the identifier `id` (already consumed) and how the user wrote it:
+    ///   * `ns.f` / `ns.inner.T`  -> the namespaced symbol, the rest of the path is consumed;
+    ///   * `f` inside a namespace -> its own (or an enclosing namespace's) `f` when there is one,
+    ///                               so functions of a namespace call each other without `ns.`;
+    ///   * anything else          -> `id` unchanged.
+    fn resolve_name(&mut self, id: &str) -> Result<(String, String), String> {
+        if let Some((name, label)) = namespace::read_path(id, self.syms, self.it)? {
+            // `ns.b` where `b` is a `set_symbol!`: what goes to the code is the original symbol
+            return Ok((self.syms.real_name(&name), label));
+        }
+        let name = self.syms.resolve(id).unwrap_or_else(|| id.to_string());
+        Ok((name, id.to_string()))
+    }
+
+    /// The type named by `name` (a resolved symbol). A plain name goes through the type parser
+    /// (from `token`) as before; a namespaced one is already complete.
+    fn type_of(&mut self, token: &Token, name: &str, label: &str) -> Result<CarlaType, String> {
+        if name == label {
+            return types::parse_path(token, self.syms, self.it);
+        }
+        CarlaType::named(name, self.syms)
+            .ok_or_else(|| format!("type '{label}' isn't registered in Symbols"))
+    }
+
+    /// A value, call or type use of the resolved symbol `name` (`label` is how it was written).
+    fn named_value(&mut self, token: &Token, name: &str, label: &str) -> Result<Expr, String> {
+        let Some(sym) = self.syms.lookup(name) else {
+            return Err(format!("unknown symbol: '{label}'"));
         };
 
         if matches!(sym, BType(_) | TypeAlias(_)) {
-            return self.type_call(token);
+            let owner = self.type_of(token, name, label)?;
+            return self.type_call(owner);
         }
 
         let is_call = match sym {
             Variable(_, _, func) => *func,
             ExternFunction(..) | UnfoldFunction(..) => true,
-            _ => return Err(format!("{id} isn't a valid identifier")),
+            _ => return Err(format!("{label} isn't a valid identifier")),
         };
-        let ty = symbol_ty(id, sym)?;
+        let ty = symbol_ty(label, sym)?;
 
         if is_call {
-            self.call(id, ty)
+            self.call(name, label, ty)
         } else {
-            Ok(Expr::Var(id.to_string(), ty))
+            Ok(Expr::Var(name.to_string(), ty))
         }
     }
 
-    fn type_call(&mut self, token: &Token) -> Result<Expr, String> {
-        let owner = types::parse_path(token, self.syms, self.it)?;
+    fn type_call(&mut self, owner: CarlaType) -> Result<Expr, String> {
 
         // `v3 { 1, 2, 3 }` where `v3` is an alias of a tuple or an array
         if matches!(self.it.peek(), Some(Block(Brace, _))) {
@@ -2184,9 +2325,10 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Expr::Call(full, args, ret))
     }
 
-    fn call(&mut self, id: &str, ret: CarlaType) -> Result<Expr, String> {
-        let args = self.arguments(id)?;
-        let (name, ret, args) = pick_overload(self.syms, id, id, ret, args)?;
+    /// `name` is the symbol (namespaced or not), `label` how the call was written.
+    fn call(&mut self, name: &str, label: &str, ret: CarlaType) -> Result<Expr, String> {
+        let args = self.arguments(label)?;
+        let (name, ret, args) = pick_overload(self.syms, name, label, ret, args)?;
         let args = pack_variadic(self.syms, &name, args)?;
         Ok(Expr::Call(name, args, ret))
     }
@@ -2294,7 +2436,10 @@ pub fn parse_call(
     syms: &mut Symbols,
     it: &mut ContextIterator<'_>,
 ) -> Result<Expr, String> {
-    Parser::new(syms, it).call(id, ret)
+    // `id` may come raw (`f`, inside a namespace) or already resolved (`__carla_abi_ns_..`)
+    let name = syms.resolve(id).unwrap_or_else(|| id.to_string());
+    let label = abi::display_name(id);
+    Parser::new(syms, it).call(&name, &label, ret)
 }
 
 pub fn parse(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result<Compiled, String> {

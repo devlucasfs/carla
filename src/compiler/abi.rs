@@ -4,6 +4,7 @@ use crate::compiler::{
 };
 
 pub const EXTENSION_PREFIX: &str = "__carla_abi_extension";
+pub const NAMESPACE_PREFIX: &str = "__carla_abi_ns";
 pub const OVERLOAD_MARK: &str = "__ov";
 
 impl CarlaType {
@@ -33,9 +34,65 @@ pub fn extension_symbol(ty: &CarlaType, id: &str) -> String {
     format!("{EXTENSION_PREFIX}_{}_{id}", ty.abi_name())
 }
 
+/// `a.b.print` -> `__carla_abi_ns_1a1b_print`.
+///
+/// Each segment is prefixed with its length, so `a.bc` (`1a2bc`) and `ab.c` (`2ab1c`) never
+/// collide, and an identifier can't start with a digit, so the parse back is unambiguous.
+pub fn namespace_symbol(path: &[String], id: &str) -> String {
+    let mut out = format!("{NAMESPACE_PREFIX}_");
+    for seg in path {
+        out.push_str(&seg.len().to_string());
+        out.push_str(seg);
+    }
+    out.push('_');
+    out.push_str(id);
+    out
+}
+
+/// The inverse of `namespace_symbol`, for error messages: `__carla_abi_ns_1a1b_print` -> `a.b.print`.
+/// Any other name comes back unchanged.
+pub fn display_name(symbol: &str) -> String {
+    let Some(rest) = symbol.strip_prefix(NAMESPACE_PREFIX).and_then(|r| r.strip_prefix('_')) else {
+        return symbol.to_string();
+    };
+
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut parts: Vec<&str> = vec![];
+
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Ok(len) = rest[start..i].parse::<usize>() else {
+            return symbol.to_string();
+        };
+        let Some(seg) = rest.get(i..i + len) else {
+            return symbol.to_string();
+        };
+        parts.push(seg);
+        i += len;
+    }
+
+    match rest.get(i..).and_then(|r| r.strip_prefix('_')) {
+        Some(id) if !parts.is_empty() => {
+            parts.push(id);
+            parts.join(".")
+        }
+        _ => symbol.to_string(),
+    }
+}
+
+/// The name a declaration is registered under:
+///   * inside `extend T { .. }`  -> the extension symbol of `T` (namespaces don't change it:
+///     an extension belongs to its type, and `value.f()` must find it from anywhere);
+///   * inside `namespace a { .. }` -> `namespace_symbol(["a"], id)`;
+///   * anywhere else             -> `id` itself.
 pub fn sym_name_by_abi(syms: &Symbols, id: &str) -> String {
     match syms.extending() {
         Some(ty) => extension_symbol(ty, id),
+        None if !syms.namespace_path().is_empty() => namespace_symbol(syms.namespace_path(), id),
         None => id.to_string(),
     }
 }

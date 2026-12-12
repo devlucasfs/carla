@@ -61,6 +61,7 @@ fn inline(
     let err = "Expected a statement or an expression after `:`";
 
     // A name that is a type starts a declaration (`int x = ...`), not an expression.
+    // `find` (not `lookup`): the type may be a sibling of the namespace we are in.
     let is_expr = match it.peek() {
         None => return Err(err.into()),
         Some(Block(Paren, _)) => true,
@@ -69,7 +70,7 @@ fn inline(
             expressions::starts_with(&tk.kind)
                 && !matches!(
                     &tk.kind,
-                    Identifier(id) if matches!(syms.lookup(id), Some(BType(_) | TypeAlias(_)))
+                    Identifier(id) if matches!(syms.find(id), Some(BType(_) | TypeAlias(_)))
                 )
         }
     };

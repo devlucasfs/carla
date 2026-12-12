@@ -4,6 +4,7 @@ use crate::{
         iterator::ContextIterator,
         nesting::{self, Context},
         node::Node,
+        patterns::namespace,
         scanner::{
             BitOp::OR,
             MathOp::Star,
@@ -161,7 +162,7 @@ impl CarlaType {
 
             result.push('|');
         } else if let Some(base) = &self.base {
-            result.push_str(&base.id);
+            result.push_str(&abi::display_name(&base.id));
         } else {
             result.push_str("| |");
         }
@@ -181,8 +182,11 @@ impl CarlaType {
         result
     }
 
+    /// `id` may be a plain name written from inside a namespace (a sibling of the namespace we
+    /// are in) or an already resolved symbol; `base.id` always keeps the resolved symbol.
     pub fn named(id: &str, syms: &Symbols) -> Option<Self> {
-        let symbol = syms.lookup(id)?;
+        let name = syms.resolve(id).unwrap_or_else(|| id.to_string());
+        let symbol = syms.lookup(&name)?;
         if !matches!(symbol, BType(_) | TypeAlias(_)) {
             return None;
         }
@@ -191,7 +195,7 @@ impl CarlaType {
             tuple: vec![],
             levels: 0,
             base: Some(Base {
-                id: id.to_string(),
+                id: name,
                 symbol: symbol.clone(),
             }),
             dim: vec![],
@@ -528,17 +532,26 @@ fn parse_base(
         return Err(format!("Expected type identifier, found {:?}", token.kind));
     };
 
-    let Some(symbol) = syms.lookup(id) else {
-        return Err(format!("Unknown type: {id}"));
+    // `ns.T` / `ns.inner.T` (consumes the path), or a plain `T`, which is looked up from the
+    // namespace we are in: a sibling type doesn't need the namespace in front of it.
+    let (name, label) = match namespace::read_path(id, syms, iterator)? {
+        Some(found) => found,
+        None => (syms.resolve(id).unwrap_or_else(|| id.clone()), id.clone()),
+    };
+    // `set_symbol! T2 = T;` -> `T2` is `T`
+    let name = syms.real_name(&name);
+
+    let Some(symbol) = syms.lookup(&name) else {
+        return Err(format!("Unknown type: {label}"));
     };
 
     if !matches!(symbol, BType(_) | TypeAlias(_)) {
-        return Err(format!("Unknown type: {id}"));
+        return Err(format!("Unknown type: {label}"));
     }
 
     let mut ty = CarlaType {
         base: Some(Base {
-            id: id.clone(),
+            id: name,
             symbol: symbol.clone(),
         }),
         ..Default::default()

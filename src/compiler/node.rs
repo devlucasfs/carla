@@ -10,6 +10,8 @@ pub enum Node {
     Declaration(Variable),
     Expression(Compiled, bool),
     Extension(CarlaType, Vec<Node>),
+    /// `namespace a { .. }`: the full path (`["a", "b"]` for `a.b`) and the body's nodes.
+    Namespace(Vec<String>, Vec<Node>),
     STMTDefer(Compiled),
     STMTReturn(Compiled),
     STMTReturnTuple(Vec<Compiled>),

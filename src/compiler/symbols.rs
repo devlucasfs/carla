@@ -1,9 +1,15 @@
-use std::{backtrace::Backtrace, collections::HashMap};
+use std::{
+    backtrace::Backtrace,
+    collections::{HashMap, HashSet},
+};
 
 use crate::{
-    compiler::patterns::{
-        lambda::Arg,
-        types::{CarlaType, Variadic},
+    compiler::{
+        abi,
+        patterns::{
+            lambda::Arg,
+            types::{CarlaType, Variadic},
+        },
     },
     morgana::MorganaType,
     utils::compiler_outputs::CompilerOutputs,
@@ -58,13 +64,29 @@ pub struct Overload {
     pub at: String,
 }
 
+/// `set_symbol! b = io;` where `io` is a namespace.
+#[derive(Debug, Clone, PartialEq)]
+struct NamespaceAlias {
+    /// `stack.len()` when it was created; it dies when the stack gets shorter than this.
+    depth: usize,
+    /// The REAL namespace path (never another alias).
+    real: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Symbols {
     stack: Stack<Vec<(String, Symbol)>>,
     extending: Option<CarlaType>,
+    namespacing: Vec<String>,
+    namespaces: HashSet<Vec<String>>,
+    /// full alias path (`[.., "b"]`) -> the namespace it stands for
+    namespace_aliases: HashMap<Vec<String>, NamespaceAlias>,
     loops: usize,
     overloads: HashMap<String, Vec<Overload>>,
     exporting: bool,
+    /// Symbol aliases. The key is the name as it is declared (already mangled with the
+    /// current namespace, like any other symbol): key -> (scope index, real symbol name).
+    aliases: HashMap<String, (usize, String)>,
 }
 
 impl Symbols {
@@ -85,6 +107,258 @@ impl Symbols {
 
     pub fn get_extended(&self) -> Option<CarlaType> {
         self.extending.clone()
+    }
+
+    /// The innermost namespace we are in.
+    pub fn namespacing(&self) -> Option<&String> {
+        self.namespacing.last()
+    }
+
+    /// The full path, `a.b` style.
+    pub fn get_namespace(&self) -> Option<String> {
+        (!self.namespacing.is_empty()).then(|| self.namespacing.join("."))
+    }
+
+    pub fn namespace_path(&self) -> &[String] {
+        &self.namespacing
+    }
+
+    /// Namespaces nest and can be reopened (`namespace a {..}` twice adds to the same `a`).
+    pub fn enter_namespace(&mut self, name: String) {
+        self.namespacing.push(name);
+        self.namespaces.insert(self.namespacing.clone());
+    }
+
+    pub fn leave_namespace(&mut self) {
+        self.namespacing.pop();
+    }
+
+    /// Runs `f` as if we were inside the namespace `path` (and only there), then restores the
+    /// namespace we were in. For the stages that compile a body after the `namespace { }` block
+    /// was already parsed (e.g. `Lambda::Scope`), so sibling names still resolve.
+    pub fn with_namespace<T>(
+        &mut self,
+        path: &[String],
+        f: impl FnOnce(&mut Symbols) -> T,
+    ) -> T {
+        let saved = std::mem::replace(&mut self.namespacing, path.to_vec());
+        let out = f(self);
+        self.namespacing = saved;
+        out
+    }
+
+    // ------------------------------------------------------------ namespaces + aliases
+
+    /// The namespace `name` names from here: inside `a`, `b` is `a.b` if that exists,
+    /// otherwise the top-level `b`. Aliases give back the REAL namespace path.
+    pub fn resolve_namespace(&self, name: &str) -> Option<Vec<String>> {
+        (0..=self.namespacing.len()).rev().find_map(|k| {
+            let mut path = self.namespacing[..k].to_vec();
+            path.push(name.to_string());
+
+            if self.namespaces.contains(&path) {
+                Some(path)
+            } else {
+                self.namespace_aliases.get(&path).map(|a| a.real.clone())
+            }
+        })
+    }
+
+    /// Walks `rest` starting at the real namespace `cur`; each step can be a
+    /// sub-namespace or an alias of one (`io.b` where `b` is an alias inside `io`).
+    fn walk_namespace(&self, mut cur: Vec<String>, rest: &[String]) -> Option<Vec<String>> {
+        for seg in rest {
+            cur.push(seg.clone());
+
+            if self.namespaces.contains(&cur) {
+                continue;
+            }
+            cur = self.namespace_aliases.get(&cur)?.real.clone();
+        }
+        Some(cur)
+    }
+
+    /// One step down from the REAL namespace `real`: `member` as a sub-namespace or as an
+    /// alias of one (`set_symbol! xyz = abc;` inside `krl` makes `child_namespace([krl], xyz)`
+    /// be `[abc]`). Gives back the REAL path, never the alias path.
+    pub fn child_namespace(&self, real: &[String], member: &str) -> Option<Vec<String>> {
+        self.walk_namespace(real.to_vec(), &[member.to_string()])
+    }
+
+    /// A whole path as written in the source (`b.sub`, relative to where we are)
+    /// to the real namespace path (`io.sub`). `None` if it isn't a namespace.
+    pub fn resolve_namespace_path(&self, path: &[String]) -> Option<Vec<String>> {
+        let (first, rest) = path.split_first()?;
+        let head = self.resolve_namespace(first)?;
+        self.walk_namespace(head, rest)
+    }
+
+    /// Like `resolve_namespace_path`, but a path that isn't a namespace comes back unchanged.
+    pub fn canonical_namespace(&self, path: &[String]) -> Vec<String> {
+        self.resolve_namespace_path(path)
+            .unwrap_or_else(|| path.to_vec())
+    }
+
+    /// Accepts both absolute paths and paths as written in the source, aliases included.
+    pub fn is_namespace(&self, path: &[String]) -> bool {
+        self.namespaces.contains(path) || self.resolve_namespace_path(path).is_some()
+    }
+
+    /// `set_symbol! name = <namespace>;` — `real` is the REAL namespace path.
+    pub fn alias_namespace(&mut self, name: &str, real: Vec<String>) -> Result<(), String> {
+        let mut path = self.namespacing.clone();
+        path.push(name.to_string());
+
+        if path == real {
+            return Ok(());
+        }
+        if self.namespaces.contains(&path) {
+            return Err(format!("`{name}` is already a namespace"));
+        }
+        if self.lookup(self.declared_name(name)).is_some() {
+            return Err(format!("`{name}` is already declared as a symbol"));
+        }
+
+        if let Some(cur) = self.namespace_aliases.get(&path) {
+            if cur.real == real {
+                return Ok(()); // repetido: tudo bem
+            }
+            return Err(format!(
+                "`{name}` is already an alias of the namespace `{}`",
+                cur.real.join(".")
+            ));
+        }
+
+        let depth = self.stack.len();
+        self.namespace_aliases
+            .insert(path, NamespaceAlias { depth, real });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ symbols + aliases
+
+    /// The name `name` gets when declared here (mangled with the current namespace).
+    fn declared_name(&self, name: &str) -> String {
+        if self.namespacing.is_empty() {
+            name.to_string()
+        } else {
+            abi::namespace_symbol(&self.namespacing, name)
+        }
+    }
+
+    pub fn resolve(&self, id: &str) -> Option<String> {
+        let mut best: Option<(usize, String)> = None;
+        let consider = |name: String, best: &mut Option<(usize, String)>| {
+            if let Some(depth) = self.depth_of(&name) {
+                if best.as_ref().map_or(true, |(d, _)| depth > *d) {
+                    *best = Some((depth, name));
+                }
+            }
+        };
+
+        for k in (1..=self.namespacing.len()).rev() {
+            consider(abi::namespace_symbol(&self.namespacing[..k], id), &mut best);
+        }
+        consider(id.to_string(), &mut best);
+
+        // um alias resolve para o símbolo original: é ele que vai para o código gerado
+        best.map(|(_, name)| self.canonical(&name))
+    }
+
+    /// O nome real de `name`: se for um alias (`set_symbol! b = a;`), o de `a`.
+    pub fn real_name(&self, name: &str) -> String {
+        self.canonical(name)
+    }
+
+    pub fn find<T: ToString>(&self, id: T) -> Option<&Symbol> {
+        let id = id.to_string();
+        let name = self.resolve(&id).unwrap_or(id);
+        self.lookup(name)
+    }
+
+    /// Index of the innermost scope that declares `id`, either as a real
+    /// symbol or as an alias (`set_symbol!`).
+    fn depth_of(&self, id: &str) -> Option<usize> {
+        let declared = self.scope_depth_of(id);
+        let aliased = self.aliases.get(id).map(|(depth, _)| *depth);
+
+        declared.max(aliased) // None < Some: pega o mais interno
+    }
+
+    /// `set_symbol! key = target;` for a symbol (function, variable, type).
+    ///
+    /// `key` is the name exactly as it is declared (use `abi::sym_name_by_abi`), so it is
+    /// registered like any other symbol and `resolve`/`find`/`lookup` see it. `target` is a
+    /// symbol name (looked up from where we are); an alias of an alias is followed down to
+    /// the original, so the alias always stands for the real symbol.
+    pub fn alias(&mut self, key: &str, target: &str) -> Result<(), String> {
+        let real = self
+            .resolve(target)
+            .unwrap_or_else(|| self.canonical(target));
+
+        if self.lookup_raw(&real).is_none() {
+            return Err(format!("`{}` is not a declared symbol", abi::display_name(target)));
+        }
+
+        if real == key {
+            return Ok(());
+        }
+
+        let depth = self
+            .stack
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| String::from("there is no scope to declare the alias in"))?;
+
+        if self.stack[depth].iter().any(|(n, _)| n == key) {
+            return Err(format!(
+                "`{}` is already declared in this scope",
+                abi::display_name(key)
+            ));
+        }
+
+        if let Some((d, cur)) = self.aliases.get(key) {
+            if *d == depth {
+                if *cur == real {
+                    return Ok(()); // repetido: tudo bem
+                }
+                return Err(format!(
+                    "`{}` is already an alias of `{}`",
+                    abi::display_name(key),
+                    abi::display_name(cur)
+                ));
+            }
+        }
+
+        self.aliases.insert(key.to_string(), (depth, real));
+        Ok(())
+    }
+
+    /// Follows the alias chain of `id` down to the original name. An alias is
+    /// ignored if a real declaration of the same name lives in a deeper scope
+    /// (shadowing).
+    fn canonical(&self, id: &str) -> String {
+        let mut name = id.to_string();
+        for _ in 0..32 {
+            let Some((depth, target)) = self.aliases.get(&name) else {
+                break;
+            };
+            if self.scope_depth_of(&name).is_some_and(|d| d > *depth) {
+                break;
+            }
+            name = target.clone();
+        }
+        name
+    }
+
+    /// Index of the innermost scope that declares `id` as a real symbol.
+    fn scope_depth_of(&self, id: &str) -> Option<usize> {
+        self.stack
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, scope)| scope.iter().any(|(name, _)| name == id))
+            .map(|(depth, _)| depth)
     }
 
     pub fn temporary<T>(
@@ -116,9 +390,13 @@ impl Symbols {
         self.exporting = false;
     }
 
+    /// The overloads of `base`. If `base` is an alias, the ones of the original.
     pub fn overloads_of(&self, base: &str) -> Vec<Overload> {
+        let real = self.canonical(base);
+
         self.overloads
-            .get(base)
+            .get(&real)
+            .or_else(|| self.overloads.get(base))
             .map(|all| {
                 all.iter()
                     .filter(|o| self.lookup(&o.symbol).is_some())
@@ -161,15 +439,28 @@ impl Symbols {
         self.stack.push(vec![]);
     }
 
+    /// Pops the innermost scope and drops the aliases (symbol and namespace)
+    /// that were created in it.
     pub fn pop_scope(&mut self) {
         self.stack.pop();
+
+        let len = self.stack.len();
+        self.aliases.retain(|_, (depth, _)| *depth < len);
+        self.namespace_aliases.retain(|_, a| a.depth <= len);
     }
 
+    /// Looks `id` up in the stack. If `id` is an alias (`set_symbol! a = b;`),
+    /// returns the original symbol, the one of `b`.
     pub fn lookup<T: ToString>(&self, id: T) -> Option<&Symbol> {
-        let id = id.to_string();
+        let real = self.canonical(&id.to_string());
+        self.lookup_raw(&real)
+    }
+
+    /// The plain lookup, without looking at aliases.
+    fn lookup_raw(&self, id: &str) -> Option<&Symbol> {
         for scope in self.stack.iter().rev() {
             for (name, symbol) in scope {
-                if name == &id {
+                if name == id {
                     return Some(symbol);
                 }
             }
@@ -192,6 +483,8 @@ impl Symbols {
         top.push((id.to_string(), sym));
     }
 
+    /// Removes the innermost declaration of `id`. If there is none but `id` is
+    /// an alias, removes the alias (never the symbol it points to).
     pub fn erase<T: ToString>(&mut self, id: T) {
         let id = id.to_string();
 
@@ -201,5 +494,7 @@ impl Symbols {
                 return;
             }
         }
+
+        self.aliases.remove(&id);
     }
 }

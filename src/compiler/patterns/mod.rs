@@ -5,7 +5,7 @@ use colorize::AnsiColor;
 use crate::{
     compiler::{
         iterator::ContextIterator, node::Node, scanner::{
-            Keywords::{Break, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Return, Unfold, Using, While}, Token, file_path, TokenKind::{Identifier, Keyword},
+            Keywords::{Break, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Return, SetSymbol, Unfold, Using, While}, Token, TokenKind::{Identifier, Keyword}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -19,12 +19,14 @@ pub mod while_loop;
 pub mod incdec;
 pub mod body;
 pub mod declaration;
+pub mod namespace;
 pub mod defer;
 pub mod expressions;
 pub mod extend;
 pub mod r#extern;
 pub mod lambda;
 pub mod export;
+pub mod set_symbol;
 pub mod types;
 pub mod reg;
 pub mod ret;
@@ -220,6 +222,24 @@ pub fn handler(
                 errors,
                 "Exports",
                 export::work(token, syms, iterator)
+            );
+        }
+
+        Keyword(SetSymbol) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Set symbol parser",
+                set_symbol::work(token, syms, iterator)
+            );
+        }
+
+        Keyword(Namespace) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Namespace parser",
+                namespace::work(token, syms, iterator)
             );
         }
 
