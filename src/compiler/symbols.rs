@@ -87,6 +87,30 @@ pub struct Symbols {
     /// Symbol aliases. The key is the name as it is declared (already mangled with the
     /// current namespace, like any other symbol): key -> (scope index, real symbol name).
     aliases: HashMap<String, (usize, String)>,
+    concepts: HashMap<String, ConceptDef>,
+    concept_fns: HashMap<String, ConceptFn>,
+    last_declared_fn: Option<String>,
+    concept_instantiations: Vec<(String, Vec<(String, CarlaType)>)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptDef {
+    pub name: String,
+    pub required_methods: Vec<(String, CarlaType)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptParam {
+    pub type_var: Option<String>,
+    pub concept: Option<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptFn {
+    pub type_params: Vec<String>,
+    pub params: Vec<ConceptParam>,
+    pub body: Vec<crate::compiler::nesting::Context>,
 }
 
 impl Symbols {
@@ -107,6 +131,66 @@ impl Symbols {
 
     pub fn get_extended(&self) -> Option<CarlaType> {
         self.extending.clone()
+    }
+
+    pub fn define_concept(&mut self, def: ConceptDef) {
+        self.concepts.insert(def.name.clone(), def);
+    }
+
+    pub fn define_concept_fn(&mut self, name: String, func: ConceptFn) {
+        self.concept_fns.insert(name, func);
+    }
+
+    pub fn get_concept_fn(&self, name: &str) -> Option<&ConceptFn> {
+        self.concept_fns.get(name)
+    }
+
+    pub fn set_last_declared_fn(&mut self, name: String) {
+        self.last_declared_fn = Some(name);
+    }
+
+    pub fn take_last_declared_fn(&mut self) -> Option<String> {
+        self.last_declared_fn.take()
+    }
+
+    pub fn record_concept_instantiation(
+        &mut self,
+        name: String,
+        params: Vec<(String, CarlaType)>,
+    ) {
+        if !self.concept_instantiations.iter().any(|(n, _)| n == &name) {
+            self.concept_instantiations.push((name, params));
+        }
+    }
+
+    pub fn take_concept_instantiations(&mut self) -> Vec<(String, Vec<(String, CarlaType)>)> {
+        std::mem::take(&mut self.concept_instantiations)
+    }
+
+    pub fn get_concept(&self, name: &str) -> Option<&ConceptDef> {
+        self.concepts.get(name)
+    }
+
+    pub fn has_concept_method(&self, method: &str) -> bool {
+        self.concepts
+            .values()
+            .any(|c| c.required_methods.iter().any(|(m, _)| m == method))
+    }
+
+    pub fn check_concept(&self, concept_name: &str, ty: &CarlaType) -> Result<(), String> {
+        let Some(def) = self.concepts.get(concept_name) else {
+            return Err(format!("Unknown concept `{concept_name}`"));
+        };
+        for (method, _) in &def.required_methods {
+            let full = crate::compiler::abi::extension_symbol(ty, method);
+            if self.lookup(&full).is_none() {
+                return Err(format!(
+                    "Type `{}` does not satisfy concept `{concept_name}`: missing extended method `.{method}`",
+                    ty.to_string()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The innermost namespace we are in.

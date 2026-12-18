@@ -1,20 +1,20 @@
 use crate::compiler::{
     iterator::ContextIterator,
+    nesting::Context::Common,
     node::Node,
     patterns::{
         binding::{self, Binding},
         body,
         expressions::{self, Compiled},
     },
-    scanner::Token,
+    scanner::{
+        Keywords::While,
+        Token,
+        TokenKind::{Keyword, Semi},
+    },
     symbols::Symbols,
 };
 
-/// `while [let|var a, b := value;] <cond> <body>`
-///
-/// Each iteration runs: `init` (when present: the value is evaluated again and destructured),
-/// then `cond`; the body runs while `cond` is true. `let` names live in the loop scope,
-/// `var` names in the parent scope (declared once, assigned on every iteration).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhileLoop {
     pub init: Option<Binding>,
@@ -53,4 +53,33 @@ fn header_and_body(
 
     let body = body::looped(syms, it)?;
     Ok(WhileLoop { init, cond, body })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepeatLoop {
+    pub cond: Compiled,
+    pub body: Vec<Node>,
+}
+
+pub fn repeat_work(
+    _: &Token,
+    syms: &mut Symbols,
+    it: &mut ContextIterator<'_>,
+) -> Result<Node, String> {
+    let body = body::looped(syms, it)?;
+
+    match it.next() {
+        Some(Common(tk)) if tk.kind == Keyword(While) => {}
+        _ => return Err("Expected `while` after `repeat` body".into()),
+    }
+
+    let cond = expressions::parse(syms, it)?;
+    expressions::require_bool(&cond, syms, "the condition of a `repeat ... while`")?;
+
+    match it.next() {
+        Some(Common(tk)) if tk.kind == Semi => {}
+        _ => return Err("Expected `;` after `repeat ... while` condition".into()),
+    }
+
+    Ok(Node::Repeat(RepeatLoop { cond, body }))
 }

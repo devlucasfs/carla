@@ -5,7 +5,7 @@ use crate::{
         BinOP::{
             Different, Equals, Greater, GreaterEqual, IterConcat, IterConcatEq, Less, LessEqual,
         }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{
-            As, Break, Const, Constexpr, Continue, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Namespace, Reg, RegOk, Return, SetSymbol, Syscall, Unfold, Using, Var, While,
+            As, Break, Case, Concept, Const, Constexpr, Continue, Default, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Namespace, Reg, RegOk, Repeat, Return, SetSymbol, Switch, Syscall, Unfold, Using, Var, While,
         }, MathOp::{IntDiv, Minus, Mod, Plus, Slash, Star}, PBB::{Brace, Bracket, Paren}, TokenKind::{
             And, Arrow, Bang, BinaryLiteral, BinaryOperator, BitOperator, Bool, Close, Colon,
             Comma, CompoundAssign, Dec, Dot, DoubleColon, Float, Hexa, Identifier, Inc, Integer,
@@ -22,6 +22,10 @@ pub enum Keywords {
     If,
     Else,
     Constexpr,
+    Case,
+    Concept,
+    Default,
+    Switch,
     Const,
     Let,
     Mut,
@@ -35,6 +39,7 @@ pub enum Keywords {
     SetSymbol,
     For,
     Fn,
+    Repeat,
     While,
     Using,
     Unfold,
@@ -191,6 +196,10 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
         "if" => Some(If),
         "else" => Some(Else),
         "constexpr" => Some(Constexpr),
+        "case" => Some(Case),
+        "concept" => Some(Concept),
+        "default" => Some(Default),
+        "switch" => Some(Switch),
         "const" => Some(Const),
         "mut" => Some(Mut),
         "let" => Some(Let),
@@ -203,6 +212,7 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
         "export" => Some(Export),
         "namespace" => Some(Namespace),
         "unfold" => Some(Unfold),
+        "repeat" => Some(Repeat),
         "while" => Some(While),
         "using" | "ns_using" => Some(Using),
         "defer" => Some(Defer),
@@ -223,7 +233,7 @@ impl Scanner {
         let mut s = Self {
             bytes: scan.into_bytes(),
             line: 1,
-            ..Default::default()
+            ..std::default::Default::default()
         };
         s.cur_file = intern_file(&path);
         s

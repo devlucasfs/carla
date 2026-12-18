@@ -28,6 +28,10 @@ impl<'a> ContextIterator<'a> {
         self.ctx.get(self.index)
     }
 
+    pub fn peek_nth(&self, n: usize) -> Option<&Context> {
+        self.ctx.get(self.index + n)
+    }
+
     pub fn back(&mut self) -> Option<&'a Context> {
         if self.index == 0 {
             return None;

@@ -5,13 +5,14 @@ use colorize::AnsiColor;
 use crate::{
     compiler::{
         iterator::ContextIterator, node::Node, scanner::{
-            Keywords::{Break, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Return, SetSymbol, Unfold, Using, While}, Token, TokenKind::{Identifier, Keyword}, file_path,
+            Keywords::{Break, Concept, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{Identifier, Keyword}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
 
 pub mod assign;
 pub mod constexpr;
+pub mod concept;
 pub mod conditional;
 pub mod binding;
 pub mod for_loop;
@@ -27,6 +28,7 @@ pub mod r#extern;
 pub mod lambda;
 pub mod export;
 pub mod set_symbol;
+pub mod switch;
 pub mod types;
 pub mod reg;
 pub mod ret;
@@ -47,7 +49,6 @@ macro_rules! try_pattern {
     };
 }
 
-/// Estima quantas colunas o token ocupa a partir da coluna (1-based) dele na linha.
 fn lexeme_width(line: &str, column: usize) -> usize {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut chars = line.chars().skip(column.saturating_sub(1));
@@ -57,7 +58,6 @@ fn lexeme_width(line: &str, column: usize) -> usize {
     };
 
     if first == '"' {
-        // string literal: até a aspa de fechamento (inclusive)
         let rest = chars.take_while(|c| *c != '"').count();
         return rest + 2;
     }
@@ -285,6 +285,33 @@ pub fn handler(
                 errors,
                 "While loop parser",
                 while_loop::work(token, syms, iterator)
+            );
+        }
+
+        Keyword(Concept) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Concept parser",
+                concept::work(token, syms, iterator)
+            );
+        }
+
+        Keyword(Repeat) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Repeat loop parser",
+                while_loop::repeat_work(token, syms, iterator)
+            );
+        }
+
+        Keyword(Switch) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Switch parser",
+                switch::work(token, syms, iterator)
             );
         }
 

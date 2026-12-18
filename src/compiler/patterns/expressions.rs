@@ -9,7 +9,7 @@ use crate::{
         abi,
         iterator::ContextIterator,
         nesting::Context::{self, Block, Common},
-        node::Node::{self, Expression},
+        node::Node::{self, Expression, STMTReturnTuple},
         patterns::{
             lambda::Arg,
             namespace,
@@ -1949,7 +1949,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    /// `T { v0, v1, ... }`: the `{ ... }` must come right after the type.
     fn constructor(&mut self, ty: CarlaType) -> Result<Expr, String> {
         let Some(Block(Brace, body)) = self.it.next() else {
             return Err(format!(
@@ -1961,19 +1960,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         build_constructor(self.syms, &ty, body.as_slice())
     }
 
-    /// `&place`: the address of something that already has one (a variable, `p.*`, `p[i]`)
-    /// or of a function. Temporary values are refused: they need `&&`.
-    ///
-    /// Postfix operators bind tighter than `&`, so `&p[i]` is `&(p[i])`.
     fn address_of(&mut self) -> Result<Expr, String> {
         let head = match self.it.next() {
             None => return Err("Expected a value after `&` (pointer operator)".into()),
             Some(Block(Paren, inner)) => self.group(inner)?,
             Some(Common(tk)) => match &tk.kind {
-                // `&f` / `&ns.f` (no parentheses) is the address of the function, not a call
                 Identifier(id) if id != "sizeof" && self.extension_owner_of(id).is_none() => {
                     let (name, label) = self.resolve_name(id)?;
-                    if !matches!(self.it.peek(), Some(Block(Paren, _))) {
+                                if !matches!(self.it.peek(), Some(Block(Paren, _))) {
                         match self.syms.lookup(&name) {
                             Some(Variable(_, _, true) | ExternFunction(..)) => {
                                 return Ok(Expr::Pointer(name, CarlaType::untyped_ptr()))
@@ -1995,7 +1989,6 @@ impl<'a, 'c> Parser<'a, 'c> {
 
         match self.postfix(head)? {
             Expr::Var(name, ty) => Ok(Expr::Pointer(name, ty.pointer_to())),
-            // `&(*p)` is just `p`: nothing is read or copied
             Expr::Deref(ptr, _) if !points_into_temp(&ptr) => Ok(*ptr),
             Expr::RegSlice(..) => Err(BARE_SLICE.into()),
             other => Err(format!(
@@ -2005,13 +1998,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    /// `&&value`: puts a temporary value in a slot and yields the address of that slot.
     fn address_of_temp(&mut self) -> Result<Expr, String> {
         match self.expr(bp::PREFIX)? {
             Expr::Var(name, _) => Err(format!(
                 "`{name}` is a variable, not a temporary value; use `&{name}`"
             )),
-            // e.g. `&&make_array()[1]`: the pointer already points into the temporary
             Expr::Deref(ptr, _) if points_into_temp(&ptr) => Ok(*ptr),
             Expr::Deref(..) => Err("this value isn't a temporary; use `&`".into()),
             value => {
@@ -2084,8 +2075,6 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn fn_ref_to(&self, label: &str, name: &str) -> Result<Expr, String> {
-        // an overloaded name has no single address; a single function may be exported
-        // (raw symbol, different from the ABI one)
         let overloads = self.syms.overloads_of(name);
         let name = match overloads.len() {
             0 => name.to_string(),
@@ -2179,22 +2168,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.named_value(token, &name, &label)
     }
 
-    /// The real symbol behind the identifier `id` (already consumed) and how the user wrote it:
-    ///   * `ns.f` / `ns.inner.T`  -> the namespaced symbol, the rest of the path is consumed;
-    ///   * `f` inside a namespace -> its own (or an enclosing namespace's) `f` when there is one,
-    ///                               so functions of a namespace call each other without `ns.`;
-    ///   * anything else          -> `id` unchanged.
     fn resolve_name(&mut self, id: &str) -> Result<(String, String), String> {
         if let Some((name, label)) = namespace::read_path(id, self.syms, self.it)? {
-            // `ns.b` where `b` is a `set_symbol!`: what goes to the code is the original symbol
             return Ok((self.syms.real_name(&name), label));
         }
         let name = self.syms.resolve(id).unwrap_or_else(|| id.to_string());
         Ok((name, id.to_string()))
     }
 
-    /// The type named by `name` (a resolved symbol). A plain name goes through the type parser
-    /// (from `token`) as before; a namespaced one is already complete.
     fn type_of(&mut self, token: &Token, name: &str, label: &str) -> Result<CarlaType, String> {
         if name == label {
             return types::parse_path(token, self.syms, self.it);
@@ -2203,7 +2184,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             .ok_or_else(|| format!("type '{label}' isn't registered in Symbols"))
     }
 
-    /// A value, call or type use of the resolved symbol `name` (`label` is how it was written).
     fn named_value(&mut self, token: &Token, name: &str, label: &str) -> Result<Expr, String> {
         let Some(sym) = self.syms.lookup(name) else {
             return Err(format!("unknown symbol: '{label}'"));
@@ -2230,7 +2210,6 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn type_call(&mut self, owner: CarlaType) -> Result<Expr, String> {
 
-        // `v3 { 1, 2, 3 }` where `v3` is an alias of a tuple or an array
         if matches!(self.it.peek(), Some(Block(Brace, _))) {
             return self.constructor(owner);
         }
@@ -2252,12 +2231,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err(err());
         };
 
-        // no receiver on this path, so `by_temp` is unused
         self.extended_call(&owner, None, member, false)
     }
 
-    /// `by_temp`: the call was written with `::`, so a temporary receiver is accepted and
-    /// passed as a pointer to a temporary slot.
     fn extended_call(
         &mut self,
         owner: &CarlaType,
@@ -2267,7 +2243,6 @@ impl<'a, 'c> Parser<'a, 'c> {
     ) -> Result<Expr, String> {
         let mut full = abi::extension_symbol(owner, member);
 
-        // no exact match: an `extend .[T; N]` covers arrays of every length
         let mut generic = None;
         let mut tried = None;
         if self.syms.lookup(&full).is_none() {
@@ -2315,19 +2290,63 @@ impl<'a, 'c> Parser<'a, 'c> {
             };
             args.insert(0, this);
 
-            // `extend .[T; N]`: the length of the array goes right after `self`
-            // (the function sees it as the variable `N`).
             if generic.is_some() || owner.dim.first() == Some(&ANY_DIM) {
                 args.insert(1, array_len(self.syms, owner)?);
             }
         }
 
+        if self.syms.get_concept(&owner.to_string()).is_some() {
+            let vtable_fn = format!("__vtable_{}_{}", owner.to_string(), member);
+            return Ok(Expr::CallIndirect(
+                Box::new(Expr::Var(vtable_fn, CarlaType::untyped_ptr())),
+                args,
+                ret,
+            ));
+        }
         Ok(Expr::Call(full, args, ret))
     }
 
-    /// `name` is the symbol (namespaced or not), `label` how the call was written.
     fn call(&mut self, name: &str, label: &str, ret: CarlaType) -> Result<Expr, String> {
         let args = self.arguments(label)?;
+        if let Some(cf) = self.syms.get_concept_fn(name).cloned() {
+            if args.len() != cf.params.len() {
+                return Err(format!(
+                    "`{label}` expects {} arguments, got {}",
+                    cf.params.len(),
+                    args.len()
+                ));
+            }
+            let mut bound: std::collections::HashMap<String, CarlaType> =
+                std::collections::HashMap::new();
+            let mut call_args = Vec::new();
+            for (arg, param) in args.iter().zip(cf.params.iter()) {
+                let arg_ty = arg.ty();
+                if let Some(tv) = &param.type_var {
+                    if let Some(prev) = bound.get(tv) {
+                        if prev.to_string() != arg_ty.to_string() {
+                            return Err(format!(
+                                "Type mismatch for `{tv}` in `{label}`: expected `{}`, got `{}`",
+                                prev.to_string(),
+                                arg_ty.to_string()
+                            ));
+                        }
+                    } else {
+                        bound.insert(tv.clone(), arg_ty.clone());
+                    }
+                }
+                call_args.push(arg.clone());
+                if let Some(concept) = &param.concept {
+                    self.syms.check_concept(concept, &arg_ty)?;
+                    if let Some(cdef) = self.syms.get_concept(concept) {
+                        for (method, _) in &cdef.required_methods {
+                            let fn_sym = abi::extension_symbol(&arg_ty, method);
+                            call_args.push(Expr::Pointer(fn_sym, CarlaType::untyped_ptr()));
+                        }
+                    }
+                }
+            }
+            return Ok(Expr::Call(name.to_string(), call_args, ret));
+        }
         let (name, ret, args) = pick_overload(self.syms, name, label, ret, args)?;
         let args = pack_variadic(self.syms, &name, args)?;
         Ok(Expr::Call(name, args, ret))
@@ -2621,12 +2640,28 @@ pub fn work(
     let expr = parser.continue_expr(head, 0)?;
     let compiled = Compiled::from_expr(expr);
 
+    let mut values = vec![compiled];
+
+    while matches!(parser.it.peek(), Some(Common(tk)) if tk.kind == Comma) {
+        parser.it.next();
+        let expr = parse(parser.syms, parser.it)?;
+        values.push(expr);
+    }
+
     let Some(next) = parser.it.next() else {
-        return Ok(Expression(compiled, true));
+        return if values.len() == 1 {
+            Ok(Expression(values.remove(0), true))
+        } else {
+            Ok(STMTReturnTuple(values))
+        };
     };
 
+    if values.len() > 1 {
+        return Err("Expected end of block after tuple expression without `return`".into());
+    }
+
     match next {
-        Common(finish) if matches!(finish.kind, Comma | Semi) => Ok(Expression(compiled, false)),
+        Common(finish) if finish.kind == Semi => Ok(Expression(values.remove(0), false)),
         Common(tok) => Err(format!(
             "Expected ; or , after an expression, found {:?}",
             tok.kind

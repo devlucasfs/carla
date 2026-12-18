@@ -8,7 +8,7 @@ use crate::{
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
                 BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
-            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::LambdaRunner, reg::{Loc, Slice}, types::CarlaType, unfold::Unfold, while_loop::WhileLoop,
+            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::LambdaRunner, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
@@ -559,6 +559,11 @@ impl Codegen {
                 (Node::Export, _) => self.emit("export"),
                 (STMTDefer(expr), _) => defers.push(expr),
 
+                (Declaration(decl), Some(Node::ConceptFn(cf))) => {
+                    self.nodes.remove(0);
+                    sym.define_concept_fn(decl.identifier.clone(), cf.clone());
+                }
+
                 (Declaration(decl), Some(Function(func))) => {
                     if decl._type.is_none() {
                         CompilerOutputs::fatal(
@@ -735,7 +740,7 @@ impl Codegen {
 
                     morgana::write(self, &morg.out);
 
-                    if is_eof && ret.is_some() {
+                    if is_eof && ret.is_some() && self.value_to.is_none() {
                         let ret_t = ret.clone().unwrap();
                         let (x, y) = (ret_t.to_string(), ty.to_string());
 
@@ -851,6 +856,35 @@ impl Codegen {
                 }
 
                 (Node::While(w), _) => self.while_loop(sym, &w),
+
+                (Node::Repeat(r), _) => self.repeat_loop(sym, &r),
+
+                (Node::Switch(s), _) => {
+                    let dest = if self.nodes.is_empty() {
+                        self.value_to.clone()
+                    } else {
+                        None
+                    };
+
+                    self.switch_stmt(sym, &s, ret.clone(), dest)
+                }
+
+                (Node::BlockDecl(decl, body), _) => {
+                    if let Some(t) = &decl._type {
+                        sym.push(
+                            &decl.identifier,
+                            Variable(Some(t.clone()), true, false),
+                        );
+                        self.alloc_dest(&decl.identifier, t);
+                    }
+                    let code = self.sub(
+                        sym,
+                        &body,
+                        true,
+                        Some(decl.identifier.clone()),
+                    );
+                    morgana::write(self, &code);
+                }
 
                 (Node::For(f), _) => self.for_loop(sym, &f),
 
@@ -1028,6 +1062,39 @@ impl Codegen {
         }
 
         make_defers(self, sym, &mut defers);
+
+        if ret.is_none() {
+            for (name, params) in sym.take_concept_instantiations() {
+                if let Some(cf) = sym.get_concept_fn(&name).cloned() {
+                    let ret_ty = match sym.lookup(&name) {
+                        Some(Variable(Some(r), ..)) => r.as_ref().clone(),
+                        _ => continue,
+                    };
+                    sym.push_scope();
+                    for (p_name, p_ty) in &params {
+                        sym.push(
+                            p_name,
+                            Variable(Some(Box::new(p_ty.clone())), true, false),
+                        );
+                    }
+                    let runner = visitor::work(&cf.body, sym);
+                    let mut cgen = Codegen::new(runner);
+                    let body = cgen.generate(sym, Some(ret_ty.clone()));
+                    sym.pop_scope();
+                    let args: Vec<_> = params
+                        .iter()
+                        .map(|(n, ty)| (n.clone(), ty.to_morgana()))
+                        .collect();
+                    morgana::function(
+                        self,
+                        ret_ty.to_morgana(),
+                        name,
+                        args,
+                        body,
+                    );
+                }
+            }
+        }
 
         self.code.clone()
     }
@@ -1279,15 +1346,154 @@ impl Codegen {
         sym.pop_scope();
     }
 
+    fn switch_stmt(
+        &mut self,
+        sym: &mut Symbols,
+        s: &SwitchStmt,
+        _ret: Option<CarlaType>,
+        dest: Option<String>,
+    ) {
+        let (subj, subj_ty) = self.eval(sym, &s.expr);
+        let subj_name = self.as_name(&subj, &subj_ty);
+        let end = fresh_name("L");
+        let default_label = fresh_name("L");
+
+        let mut case_labels = Vec::with_capacity(s.cases.len());
+        for _ in &s.cases {
+            case_labels.push(fresh_name("L"));
+        }
+
+        // names already allocated by a `case let x` (two cases can bind the same name)
+        let mut allocated: Vec<String> = vec![];
+
+        for (case, label) in s.cases.iter().zip(case_labels.iter()) {
+            let next_case = fresh_name("L");
+            if let Some(name) = &case.binding {
+                // `case let x`: `x` holds the value of the `switch` and is visible in the guard
+                // and in the body of the arm.
+                if !allocated.contains(name) {
+                    self.emit(morgana::ir_alloc(name, &subj_ty.to_morgana()));
+                    allocated.push(name.clone());
+                }
+                self.emit(morgana::ir_store(name, &subj_name));
+
+                sym.push_scope();
+                sym.push(
+                    name,
+                    Variable(Some(Box::new(subj_ty.clone())), true, false),
+                );
+
+                if let Some(guard) = &case.guard {
+                    let g = self.eval_cond(sym, guard);
+                    self.emit(morgana::ir_jnz(&g, label));
+                } else {
+                    self.emit(morgana::ir_jmp(label));
+                }
+
+                sym.pop_scope();
+            } else {
+                let pat_match = fresh_name("L");
+                for pat in &case.patterns {
+                    let (pval, pty) = self.eval(sym, pat);
+                    let pname = self.as_name(&pval, &pty);
+                    let cmp = fresh_name("t");
+                    self.emit(format!("{cmp} = eq {subj_name}, {pname}"));
+                    self.emit(morgana::ir_jnz(&cmp, &pat_match));
+                }
+                self.emit(morgana::ir_jmp(&next_case));
+                self.emit(morgana::ir_label(&pat_match));
+                if let Some(guard) = &case.guard {
+                    let g = self.eval_cond(sym, guard);
+                    self.emit(morgana::ir_jnz(&g, label));
+                } else {
+                    self.emit(morgana::ir_jmp(label));
+                }
+            }
+            self.emit(morgana::ir_label(&next_case));
+        }
+
+        if s.default.is_some() {
+            self.emit(morgana::ir_jmp(&default_label));
+        } else {
+            self.emit(morgana::ir_jmp(&end));
+        }
+
+        for (case, label) in s.cases.iter().zip(case_labels.iter()) {
+            self.emit(morgana::ir_label(label));
+
+            if let Some(name) = &case.binding {
+                sym.push_scope();
+                sym.push(
+                    name,
+                    Variable(Some(Box::new(subj_ty.clone())), true, false),
+                );
+            }
+
+            let code = self.sub(sym, &case.body, true, dest.clone());
+
+            if case.binding.is_some() {
+                sym.pop_scope();
+            }
+
+            self.append(code);
+            self.emit(morgana::ir_jmp(&end));
+        }
+
+        if let Some(def_body) = &s.default {
+            self.emit(morgana::ir_label(&default_label));
+            let code = self.sub(sym, def_body, true, dest);
+            self.append(code);
+        }
+
+        self.emit(morgana::ir_label(&end));
+    }
+
+    fn repeat_loop(&mut self, sym: &mut Symbols, r: &RepeatLoop) {
+        sym.push_scope();
+
+        let (top, cond_label, end) = (
+            fresh_name("L"),
+            fresh_name("L"),
+            fresh_name("L"),
+        );
+
+        self.emit(morgana::ir_label(&top));
+
+        let code = self.loop_body(
+            sym,
+            &r.body,
+            cond_label.clone(),
+            end.clone(),
+        );
+
+        self.append(code);
+
+        self.emit(morgana::ir_label(&cond_label));
+
+        if matches!(
+            &r.cond,
+            Compiled::Const(Expr::Boolean(true, _))
+        ) {
+            self.emit(morgana::ir_jmp(&top));
+        } else {
+            let cond = self.eval_cond(sym, &r.cond);
+            self.emit(morgana::ir_jz(&cond, &end));
+            self.emit(morgana::ir_jmp(&top));
+        }
+
+        self.emit(morgana::ir_label(&end));
+
+        sym.pop_scope();
+    }
+
+
     fn for_loop(&mut self, sym: &mut Symbols, f: &ForLoop) {
         if let ForLoop::C { bind: Some(b), .. } = f {
             if !b.scoped {
                 Self::declare_binding(sym, b);
             }
         }
-
         sym.push_scope();
-
         match f {
             ForLoop::C {
                 init,

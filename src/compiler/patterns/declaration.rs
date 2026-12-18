@@ -1,7 +1,7 @@
 use crate::compiler::{
     abi,
     iterator::ContextIterator,
-    nesting::Context::Common,
+    nesting::Context::{Block, Common},
     node::Node::{self, InternalType},
     patterns::{
         lambda,
@@ -10,8 +10,9 @@ use crate::compiler::{
     scanner::{
         file_path,
         Keywords::{Fn, Let},
+        PBB::Brace,
         Token,
-        TokenKind::{Identifier, Keyword, Semi, Sign, Walrus},
+        TokenKind::{Arrow, Identifier, Keyword, Semi, Sign, Walrus},
     },
     symbols::{
         Overload, Signature,
@@ -36,6 +37,37 @@ fn release(syms: &mut Symbols, name: &str) -> Result<(), String> {
         }
         Some(_) => Err(format!("{name} is already known")),
     }
+}
+
+/// `{ string -> ... }`: a block that defines a value starts with its type and `->`.
+/// Returns that type and the index where the value starts (right after the `->`).
+fn block_type(
+    syms: &mut Symbols,
+    body: &[crate::compiler::nesting::Context],
+) -> Result<(CarlaType, usize), String> {
+    const MISSING: &str =
+        "A block that defines a value must start with its type: `{ type -> ... }`";
+
+    let mut sub = ContextIterator::new(body, 0);
+
+    let Some(Common(first)) = sub.next() else {
+        return Err(MISSING.into());
+    };
+
+    let Ok(InternalType(ty)) = types::work(first, syms, &mut sub) else {
+        return Err(MISSING.into());
+    };
+
+    match sub.next() {
+        Some(Common(arrow)) if arrow.kind == Arrow => {}
+        _ => return Err(MISSING.into()),
+    }
+
+    if sub.remaining() == 0 {
+        return Err("Expected a value after `->` in the block".into());
+    }
+
+    Ok((ty, sub.position()))
 }
 
 fn declare_function(
@@ -138,11 +170,84 @@ pub fn work(
     let exported = syms.exporting();
 
     match iterator.next() {
+        Some(crate::compiler::nesting::Context::Block(crate::compiler::scanner::PBB::Brace, ctx)) => {
+            let body = crate::compiler::visitor::work(ctx, syms);
+            let inferred = if let Some(t) = ty {
+                Some(Box::from(t.clone()))
+            } else {
+                body.last().and_then(|n| match n {
+                    Node::Expression(e, true) | Node::STMTReturn(e) => {
+                        Some(Box::from(e.expr().ty()))
+                    }
+                    _ => None,
+                })
+            };
+            let name = match &identifier.kind {
+                Identifier(n) => n.clone(),
+                _ => return Err("Expected identifier in declaration".into()),
+            };
+            syms.push(&name, Symbol::Variable(inferred.clone(), true, false));
+            syms.clear_export();
+            return Ok(Node::BlockDecl(
+                Variable {
+                    _type: inferred,
+                    identifier: name,
+                    hopeless: false,
+                },
+                body,
+            ));
+        }
         Some(Common(tk)) if [Sign, Semi, Walrus].contains(&tk.kind) => {
             if ty.is_none() && tk.kind != Walrus {
                 return Err(
                     "In a `let` definition you you need to use := to define a value.".into(),
                 );
+            }
+
+            // `let a := { T -> ... };` / `T a = { T -> ... };`: the block states its type and the
+            // `;` after the `}` is mandatory. The codegen stores the value of the block in `a`.
+            if tk.kind != Semi {
+                if let Some(Block(Brace, body)) = iterator.peek() {
+                    let (block_ty, skip) = block_type(syms, body.as_slice())?;
+
+                    if !matches!(iterator.peek_nth(1), Some(Common(after)) if after.kind == Semi) {
+                        return Err(
+                            "A declaration initialized with a block `{ ... }` must end with `;` after the `}`"
+                                .into(),
+                        );
+                    }
+
+                    if let Some(declared) = &ty {
+                        if declared.to_string() != block_ty.to_string() {
+                            return Err(format!(
+                                "`{name}` is declared as `{}` but its block is `{}`",
+                                declared.to_string(),
+                                block_ty.to_string()
+                            ));
+                        }
+                    }
+
+                    // the `{ ... }` and the `;`
+                    iterator.next();
+                    iterator.next();
+
+                    let value: Vec<crate::compiler::nesting::Context> = body[skip..].to_vec();
+                    let nodes = crate::compiler::visitor::block(&value, syms);
+
+                    release(syms, name)?;
+                    let ty = Some(Box::new(block_ty));
+                    syms.push(name, Symbol::Variable(ty.clone(), true, false));
+                    syms.clear_export();
+
+                    return Ok(Node::BlockDecl(
+                        Variable {
+                            _type: ty,
+                            identifier: name.clone(),
+                            hopeless: false,
+                        },
+                        nodes,
+                    ));
+                }
             }
 
             let is_fn = tk.kind == Sign
@@ -166,7 +271,9 @@ pub fn work(
                     identifier.line,
                     identifier.column
                 );
-                declare_function(syms, name, ret, sig, exported, at)?
+                let fname = declare_function(syms, name, ret, sig, exported, at)?;
+                syms.set_last_declared_fn(fname.clone());
+                fname
             } else {
                 release(syms, name)?;
                 name.clone()

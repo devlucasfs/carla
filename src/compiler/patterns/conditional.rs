@@ -72,7 +72,15 @@ fn header_and_branches(
     let cond = expressions::parse(syms, it)?;
     expressions::require_bool(&cond, syms, "the condition of an `if`")?;
 
-    let then = body::work(syms, it, true)?;
+    let then = if peek_is(it, Semi) {
+        it.next();
+        body::Body {
+            nodes: vec![],
+            braced: false,
+        }
+    } else {
+        body::work(syms, it, true)?
+    };
 
     let mut otherwise: Option<(Vec<Node>, bool)> = None;
     if peek_is(it, Keyword(Else)) {

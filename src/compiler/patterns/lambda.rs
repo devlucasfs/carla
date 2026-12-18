@@ -9,12 +9,13 @@ use crate::{
             types::{self, CarlaType, Shape, Variadic, ANY_DIM},
         },
         scanner::{
+            BinOP::{Greater, Less},
             Keywords::Mut,
             PBB::{Brace, Paren},
             Token,
-            TokenKind::{Arrow, Comma, Identifier, Keyword, Semi},
+            TokenKind::{Arrow, BinaryOperator, Colon, Comma, Identifier, Keyword, Semi},
         },
-        symbols::{Signature, Symbols},
+        symbols::{ConceptFn, ConceptParam, Signature, Symbols},
     },
     utils::pbb,
 };
@@ -287,6 +288,19 @@ fn read_signature(
         return Err(err.into());
     };
 
+    if matches!(
+        iterator.peek(),
+        Some(Common(tk)) if matches!(&tk.kind, BinaryOperator(Less))
+    ) {
+        iterator.next();
+        while let Some(Common(tk)) = iterator.next() {
+            if matches!(&tk.kind, BinaryOperator(Greater)) {
+                break;
+            }
+        }
+        return Ok(Signature::new(&[], false));
+    }
+
     let Some(Block(block, ctx)) = iterator.next() else {
         return Err(err.into());
     };
@@ -325,6 +339,13 @@ pub fn work_in(
     iterator: &mut ContextIterator<'_>,
     in_extend: bool,
 ) -> Result<Node, String> {
+    if matches!(
+        iterator.peek(),
+        Some(Common(tk)) if matches!(&tk.kind, BinaryOperator(Less))
+    ) {
+        return parse_concept_fn(syms, iterator);
+    }
+
     let err = "After a fn you need to use a parenthesis context block with arguments".into();
     let Some(Block(block, ctx)) = iterator.next() else {
         return Err(err);
@@ -402,4 +423,129 @@ pub fn work_in(
         Some(Common(tk)) => Err(format!("Expected -> or {{}} but was found {:?}", tk.kind)),
         None => Err("Expected -> or {} but was found EOF".into()),
     }
+}
+
+fn parse_concept_fn(
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<Node, String> {
+    iterator.next(); // consume `<`
+
+    let mut type_params = Vec::new();
+    loop {
+        let Some(Common(tk)) = iterator.next() else {
+            return Err("Expected type parameter name in `fn<...>`".into());
+        };
+        let Identifier(tp) = &tk.kind else {
+            return Err("Expected type parameter name in `fn<...>`".into());
+        };
+        type_params.push(tp.clone());
+
+        match iterator.next() {
+            Some(Common(tk)) if tk.kind == Comma => continue,
+            Some(Common(tk)) if matches!(&tk.kind, BinaryOperator(Greater)) => break,
+            _ => return Err("Expected `,` or `>` in `fn<...>`".into()),
+        }
+    }
+
+    let Some(Block(Paren, ctx)) = iterator.next() else {
+        return Err("Expected `(...)` after `fn<...>`".into());
+    };
+
+    let mut p_it = ContextIterator::new(ctx.as_slice(), 0);
+    let mut params = Vec::new();
+    while p_it.peek().is_some() {
+        let Some(Common(first)) = p_it.next() else {
+            return Err("Expected parameter type in `fn<...>(...)`".into());
+        };
+        let Identifier(ty_name) = &first.kind else {
+            return Err("Expected parameter type in `fn<...>(...)`".into());
+        };
+
+        let (type_var, concept, param_name) = if matches!(p_it.peek(), Some(Common(tk)) if tk.kind == Colon) {
+            p_it.next(); // consume `:`
+            let Some(Common(c_tk)) = p_it.next() else {
+                return Err("Expected concept name after `:`".into());
+            };
+            let Identifier(c_name) = &c_tk.kind else {
+                return Err("Expected concept name after `:`".into());
+            };
+            let Some(Common(n_tk)) = p_it.next() else {
+                return Err("Expected parameter name after concept".into());
+            };
+            let Identifier(p_name) = &n_tk.kind else {
+                return Err("Expected parameter name after concept".into());
+            };
+            (Some(ty_name.clone()), Some(c_name.clone()), p_name.clone())
+        } else {
+            let Some(Common(n_tk)) = p_it.next() else {
+                return Err("Expected parameter name".into());
+            };
+            let Identifier(p_name) = &n_tk.kind else {
+                return Err("Expected parameter name".into());
+            };
+            (Some(ty_name.clone()), None, p_name.clone())
+        };
+
+        params.push(ConceptParam {
+            type_var,
+            concept,
+            name: param_name,
+        });
+
+        if matches!(p_it.peek(), Some(Common(tk)) if tk.kind == Comma) {
+            p_it.next();
+        } else if p_it.peek().is_some() {
+            return Err("Expected `,` between parameters in `fn<...>(...)`".into());
+        }
+    }
+
+    let Some(Block(Brace, body_ctx)) = iterator.next() else {
+        return Err("Expected `{ ... }` body for `fn<...>`".into());
+    };
+
+    let cf = ConceptFn {
+        type_params,
+        params: params.clone(),
+        body: body_ctx.clone(),
+    };
+
+    if let Some(fn_name) = syms.take_last_declared_fn() {
+        syms.define_concept_fn(fn_name, cf);
+    }
+
+    let mut args: Vec<Arg> = Vec::new();
+    for p in &params {
+        let ty = p
+            .concept
+            .as_deref()
+            .and_then(|c| CarlaType::named(c, syms))
+            .unwrap_or_else(CarlaType::untyped_ptr);
+        args.push(Arg {
+            ids: vec![p.name.clone()],
+            ty: Box::new(ty),
+            variadic: None,
+        });
+        if let Some(c_name) = &p.concept {
+            if let Some(cdef) = syms.get_concept(c_name) {
+                for (method, _) in &cdef.required_methods {
+                    args.push(Arg {
+                        ids: vec![format!("__vtable_{c_name}_{method}")],
+                        ty: Box::new(CarlaType::untyped_ptr()),
+                        variadic: None,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(Function(Lambda {
+        run: Scope(body_ctx.clone()),
+        no_mangled: false,
+        public: true,
+        extension: false,
+        dyn_len: false,
+        mutable: false,
+        args,
+    }))
 }
