@@ -111,6 +111,8 @@ pub enum TokenKind {
     BitOperator(BitOp),
     Keyword(Keywords),
     String(String),
+    /// Go-like raw note: `id:"name" json:"x"` (no escapes, single line).
+    Note(String),
     Integer(i128),
     Octal(i128),
     Float(f64),
@@ -614,6 +616,32 @@ impl Scanner {
                     }
 
                     self.push(TokenKind::String(string));
+                }
+
+                b'`' => {
+                    i += 1;
+                    let start = i;
+
+                    loop {
+                        match self.bytes.get(i) {
+                            Some(b'`') => break,
+                            Some(b'\n') => {
+                                self.fatal_at(
+                                    self.tok_start,
+                                    "A note (`...`) can't span more than one line",
+                                );
+                                unreachable!();
+                            }
+                            Some(_) => i += 1,
+                            None => {
+                                self.fatal_at(self.tok_start, "Unterminated note (missing closing `)");
+                                unreachable!();
+                            }
+                        }
+                    }
+
+                    let raw = String::from_utf8_lossy(&self.bytes[start..i]).into_owned();
+                    self.push(TokenKind::Note(raw));
                 }
 
                 b',' => self.push(Comma),

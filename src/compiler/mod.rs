@@ -1,4 +1,5 @@
 pub mod abi;
+pub mod builtin;
 pub mod charsert;
 pub mod codegen;
 pub mod iterator;

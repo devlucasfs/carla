@@ -1,0 +1,42 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong sum_of = fn(ulong* a, ulong size) {
+    let total := 0 as ulong;
+    let i := 0 as ulong;
+    while i < size {
+        total += a[i];
+        i++;
+    }
+    total
+}
+
+ulong solve = fn(ulong n) {
+    let size := 2048 as ulong;
+    let a := alloc(size * 8) as ulong*;
+    let total := 0 as ulong;
+    let rounds := 0 as ulong;
+    while rounds < n {
+        a[rounds % size] = rounds;
+        total += sum_of(a, size) % 1000;
+        rounds++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

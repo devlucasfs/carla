@@ -1,0 +1,76 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+void sift_down = fn(ulong* a, ulong start, ulong size) {
+    let root := start;
+    let x := a[root];
+    let child := root * 2 + 1;
+    while child < size {
+        if child + 1 < size && a[child] < a[child + 1] {
+            child++;
+        }
+        if a[child] <= x {
+            break;
+        }
+        a[root] = a[child];
+        root = child;
+        child = root * 2 + 1;
+    }
+    a[root] = x;
+}
+
+void fill = fn(ulong* a, ulong size) {
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < size {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        a[i] = seed;
+        i++;
+    }
+}
+
+ulong digest = fn(ulong* a, ulong size) {
+    let h := 0 as ulong;
+    let i := 0 as ulong;
+    while i < size {
+        h = .(h * 31 + a[i]) % 1000000007;
+        i++;
+    }
+    h
+}
+
+ulong solve = fn(ulong n) {
+    let a := alloc(n * 8) as ulong*;
+    fill(a, n);
+    let i := n / 2;
+    while i > 0 {
+        i -= 1;
+        sift_down(a, i, n);
+    }
+    let end := n;
+    while end > 1 {
+        end -= 1;
+        let t := a[0];
+        a[0] = a[end];
+        a[end] = t;
+        sift_down(a, 0 as ulong, end);
+    }
+    digest(a, n)
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

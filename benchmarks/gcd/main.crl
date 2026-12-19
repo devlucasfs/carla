@@ -1,0 +1,44 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong gcd = fn(ulong first, ulong second) {
+    let a := first;
+    let b := second;
+    while b != 0 {
+        let rest := a % b;
+        a = b;
+        b = rest;
+    }
+    a
+}
+
+ulong solve = fn(ulong n) {
+    let total := 0 as ulong;
+    let i := 1 as ulong;
+    while i <= n {
+        let j := 1 as ulong;
+        while j <= n {
+            total += gcd(i, j);
+            j++;
+        }
+        i++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

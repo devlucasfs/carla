@@ -1,0 +1,35 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong solve = fn(ulong n) {
+    let best := 0 as ulong;
+    let i := 1 as ulong;
+    while i <= n {
+        let x := i;
+        let steps := 0 as ulong;
+        while x != 1 {
+            if x % 2 == 0 { x = x / 2; } else { x = x * 3 + 1; }
+            steps++;
+        }
+        if steps > best { best = steps; }
+        i++;
+    }
+    best
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

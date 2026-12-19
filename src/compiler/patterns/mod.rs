@@ -181,6 +181,18 @@ pub fn handler(
 ) -> Option<Node> {
     let mut errors = vec![];
 
+    // `@destruct(p);` and the other statement builtins (see `compiler::builtin`)
+    if let Identifier(id) = &token.kind {
+        if let Some(run) = crate::compiler::builtin::stmt(id) {
+            try_pattern!(
+                iterator,
+                errors,
+                "Builtin statement",
+                crate::compiler::builtin::run_stmt(id, run, syms, iterator)
+            );
+        }
+    }
+
     if matches!(token.kind, Identifier(_)) && assign::follows(iterator) {
         try_pattern!(
             iterator,

@@ -34,8 +34,10 @@ pub fn work(
                 return Err("A type was expected after the = in the type alias".into());
             };
 
-            let Ok(InternalType(ty)) = types::work(token, syms, iterator) else {
-                return Err("A type alias need a valid type after the =".into());
+            let ty = match types::work(token, syms, iterator) {
+                Ok(InternalType(ty)) => ty,
+                Err(err) => return Err(format!("A type alias need a valid type after the =: {err}")),
+                Ok(_) => return Err("A type alias need a valid type after the =".into()),
             };
 
             syms.push(

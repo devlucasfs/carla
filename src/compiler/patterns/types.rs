@@ -11,7 +11,8 @@ use crate::{
             PBB::Bracket,
             Scanner, Token,
             TokenKind::{
-                self, BitOperator, Comma, Dot, Identifier, MathOperator, Semi, Wild,
+                self, BitOperator, Comma, Dot, Identifier, MathOperator, Note as NoteTok, Semi,
+                Wild,
             },
         },
         symbols::{
@@ -66,12 +67,122 @@ impl Shape {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+/// Go-like note attached to a tuple member: |string `id:"name"`, byte `id:"age"`|
+/// Written as space separated `key:"value"` pairs. The value accepts `\"` and `\\`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub raw: String,
+    pub pairs: Vec<(String, String)>,
+}
+
+impl Note {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let bytes = raw.as_bytes();
+        let mut pairs: Vec<(String, String)> = vec![];
+        let mut i = 0;
+
+        loop {
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+
+            let start = i;
+            while i < bytes.len() && !matches!(bytes[i], b':' | b'"' | b' ' | b'\t') {
+                i += 1;
+            }
+            let key = &raw[start..i];
+
+            if key.is_empty() {
+                return Err(format!("note `{raw}`: expected a key before `:`"));
+            }
+            if bytes.get(i) != Some(&b':') {
+                return Err(format!("note `{raw}`: expected `:` after the key `{key}`"));
+            }
+            if bytes.get(i + 1) != Some(&b'"') {
+                return Err(format!(
+                    "note `{raw}`: the value of `{key}` has to be a quoted string (`{key}:\"...\"`)"
+                ));
+            }
+            i += 2;
+
+            let mut value = String::new();
+            loop {
+                match bytes.get(i) {
+                    Some(b'"') => break,
+                    Some(b'\\') => match bytes.get(i + 1) {
+                        Some(&c @ (b'"' | b'\\')) => {
+                            value.push(char::from(c));
+                            i += 2;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "note `{raw}`: only `\\\"` and `\\\\` are valid escapes"
+                            ));
+                        }
+                    },
+                    Some(_) => {
+                        let ch = raw[i..].chars().next().unwrap();
+                        value.push(ch);
+                        i += ch.len_utf8();
+                    }
+                    None => {
+                        return Err(format!("note `{raw}`: unterminated value for `{key}`"));
+                    }
+                }
+            }
+            i += 1;
+
+            if pairs.iter().any(|(k, _)| k == key) {
+                return Err(format!("note `{raw}`: the key `{key}` appears twice"));
+            }
+            pairs.push((key.to_string(), value));
+
+            if i < bytes.len() && !matches!(bytes[i], b' ' | b'\t') {
+                return Err(format!("note `{raw}`: expected a space between the pairs"));
+            }
+        }
+
+        if pairs.is_empty() {
+            return Err("an empty note (``) is useless, remove it".into());
+        }
+
+        Ok(Self {
+            raw: raw.to_string(),
+            pairs,
+        })
+    }
+
+    /// Like Go's `StructTag.Lookup`.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct CarlaType {
     pub tuple: Vec<CarlaType>,
+    /// Either empty (no member has a note) or parallel to `tuple`.
+    pub notes: Vec<Option<Note>>,
     pub levels: usize,
     pub base: Option<Base>,
     pub dim: Vec<i128>,
+}
+
+/// Notes are metadata: they never change a type's identity, so
+/// `|string `id:"name"`|` and `|string|` are the same type.
+impl PartialEq for CarlaType {
+    fn eq(&self, other: &Self) -> bool {
+        self.tuple == other.tuple
+            && self.levels == other.levels
+            && self.base == other.base
+            && self.dim == other.dim
+    }
 }
 
 impl CarlaType {
@@ -146,6 +257,33 @@ impl CarlaType {
         }
     }
 
+    /// Notes of the tuple members (aliases are followed). Same length as `tuple_items`.
+    /// `None` when the type isn't a tuple or no member has a note.
+    pub fn tuple_notes(&self) -> Option<&[Option<Note>]> {
+        if self.levels > 0 || !self.dim.is_empty() {
+            return None;
+        }
+
+        if !self.tuple.is_empty() {
+            return (!self.notes.is_empty()).then_some(self.notes.as_slice());
+        }
+
+        match &self.base {
+            Some(Base {
+                symbol: TypeAlias(inner),
+                ..
+            }) => inner.tuple_notes(),
+            _ => None,
+        }
+    }
+
+    /// Index of the first member whose note has `key:"value"`.
+    pub fn member_by_note(&self, key: &str, value: &str) -> Option<usize> {
+        self.tuple_notes()?
+            .iter()
+            .position(|n| n.as_ref().and_then(|n| n.get(key)) == Some(value))
+    }
+
     pub fn to_string(&self) -> String {
         let mut result = String::new();
 
@@ -158,6 +296,10 @@ impl CarlaType {
                 }
 
                 result.push_str(&ty.to_string());
+
+                if let Some(Some(note)) = self.notes.get(i) {
+                    result.push_str(&format!(" `{}`", note.raw));
+                }
             }
 
             result.push('|');
@@ -192,13 +334,11 @@ impl CarlaType {
         }
 
         Some(Self {
-            tuple: vec![],
-            levels: 0,
             base: Some(Base {
                 id: name,
                 symbol: symbol.clone(),
             }),
-            dim: vec![],
+            ..Default::default()
         })
     }
 
@@ -472,6 +612,7 @@ pub fn parse_path(
 
 fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result<Node, String> {
     let mut types = Vec::new();
+    let mut notes: Vec<Option<Note>> = Vec::new();
 
     loop {
         // `|*|` -> the wild (empty) tuple
@@ -494,6 +635,19 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
         let ty = parse_type(syms, iterator)?;
         types.push(ty);
 
+        // optional Go-like note right after the member type: |string `id:"name"`|
+        let note = match iterator.peek() {
+            Some(Context::Common(Token {
+                kind: NoteTok(raw), ..
+            })) => {
+                let note = Note::parse(raw)?;
+                iterator.next();
+                Some(note)
+            }
+            _ => None,
+        };
+        notes.push(note);
+
         let Some(next) = iterator.peek() else {
             return Err("Expected ',' or '|' after tuple type".into());
         };
@@ -514,11 +668,14 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
         };
     }
 
+    if notes.iter().all(Option::is_none) {
+        notes.clear();
+    }
+
     Ok(Node::InternalType(CarlaType {
         tuple: types,
-        levels: 0,
-        base: None,
-        dim: vec![],
+        notes,
+        ..Default::default()
     }))
 }
 
@@ -531,6 +688,27 @@ fn parse_base(
     let Identifier(id) = &token.kind else {
         return Err(format!("Expected type identifier, found {:?}", token.kind));
     };
+
+    // `@typeof(value)` and the other type builtins (see `compiler::builtin`)
+    if let Some(run) = crate::compiler::builtin::ty(id) {
+        let Some(Context::Block(crate::compiler::scanner::PBB::Paren, body)) = iterator.next() else {
+            return Err(format!("`{id}` needs its arguments between parentheses: `{id}(...)`"));
+        };
+        let args = crate::compiler::builtin::Args::new(id, body.as_slice())?;
+        let mut ty = run(&args, syms).map_err(|e| format!("{id}: {e}"))?;
+
+        // `@typeof(v)*`
+        while let Some(Context::Common(Token {
+            kind: MathOperator(Star),
+            ..
+        })) = iterator.peek()
+        {
+            iterator.next();
+            ty.levels += 1;
+        }
+
+        return Ok(ty);
+    }
 
     // `ns.T` / `ns.inner.T` (consumes the path), or a plain `T`, which is looked up from the
     // namespace we are in: a sibling type doesn't need the namespace in front of it.

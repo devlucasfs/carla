@@ -1,0 +1,50 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong slot_of = fn(ulong* keys, ulong mask, ulong key) {
+    let at := .(.(key * 2654435769) >> 15) & mask;
+    while keys[at] != 0 && keys[at] != key {
+        at = .(at + 1) & mask;
+    }
+    at
+}
+
+ulong solve = fn(ulong n) {
+    let size := 1048576 as ulong;
+    let keys := alloc(size * 8) as ulong*;
+    let counts := alloc(size * 8) as ulong*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < n {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        let key := .(seed >> 8) % 500000 + 1;
+        let at := slot_of(keys, size - 1, key);
+        keys[at] = key;
+        counts[at] = counts[at] + 1;
+        i++;
+    }
+    let total := 0 as ulong;
+    i = 0 as ulong;
+    while i < size {
+        total += counts[i] * counts[i];
+        i++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

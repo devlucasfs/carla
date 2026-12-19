@@ -3,26 +3,54 @@
 
 # Carla
 
-**Carla** is a complete, embeddable, multi-paradigm systems programming language with extensible code generation.
+**Carla** is an embeddable, multi-paradigm systems programming language with extensible code generation. It gives you direct control over memory, syscalls and data layout, with an explicit syntax and a small set of abstractions: tuples, extensions, concepts and compile-time type reflection.
 
-It combines low-level control with deliberate, explicit syntax and a lightweight abstraction model. Carla is designed to be deeply integrable into external systems while remaining adaptable across architectures and execution environments, without losing its identity.
+```carla
+..@import("json");
+
+using Person = |c_strz `json:"name"`, byte `json:"age"`|;
+
+extend Person {
+    Person make = fn(c_strz name, byte age) { name, age }
+    heap_string to_json = fn(self) { return @json(self); }
+}
+
+-- in main
+let p := Person.make("Lucas", 14 as byte);
+let text := p.to_json();
+defer text.deinit();
+io.println(text);
+```
+
+```text
+{"name":"Lucas","age":14}
+```
 
 > [!WARNING]
-> **Carla is in alpha.** The project is still under development. Everything described in this README will be part of the final result, but not all of it is implemented yet. Expect:
->
-> - many `TODO`s throughout the code;
-> - debug messages written in **Portuguese** in some places;
-> - breaking changes between versions.
+> **Carla is in alpha.** Expect breaking changes between versions, `TODO`s in the code and some debug messages in **Portuguese**. What doesn't work yet is listed in [Known limitations](#known-limitations).
 
-## Installation
+## Contents
 
-To install Carla, we recommend downloading it from the official website:
+- [Getting started](#getting-started)
+- [Language tour](#language-tour): [variables](#variables-and-constants) · [types](#types) · [functions](#functions-and-returns) · [if](#if-and-else) · [switch](#switch) · [loops](#loops) · [value blocks](#value-blocks) · [defer](#defer)
+- [Data](#data): [tuples](#tuples) · [arrays](#arrays) · [pointers](#pointers) · [extensions](#extensions)
+- [Abstraction](#abstraction): [concepts](#concepts) · [overloads](#overloads) · [variadics](#variadic-functions) · [namespaces](#namespaces-and-aliases) · [macros](#macros)
+- [Type reflection](#type-reflection): [notes](#notes) · [builtins](#builtins) · [JSON](#json)
+- [Imports](#imports) · [Compile-time evaluation](#compile-time-evaluation) · [Low level](#low-level)
+- [Projects and tooling](#projects-and-tooling) · [Benchmarks](#benchmarks) · [Design](#design-philosophy) · [Architecture](#architecture)
+- [Known limitations](#known-limitations)
 
-**[carla-lang.vercel.app/downloads](https://carla-lang.vercel.app/downloads)**
+## Getting started
 
-## Hello, World!
+Download Carla from **[carla-lang.vercel.app/downloads](https://carla-lang.vercel.app/downloads)**, or build the whole toolchain from source with [`install.sh`](./install.sh), which installs it under `~/.carla`.
 
-A minimal Carla program looks like this:
+```sh
+mkdir hello && cd hello
+carla init      # creates src/main.crl, target.eva, Sake and core/constexpr.lua
+carla build     # the result goes to target/
+```
+
+A complete program:
 
 ```carla
 const io := @import("stdio");
@@ -35,341 +63,1071 @@ int main = fn() {
 }
 ```
 
-This small example introduces namespace imports, the entry-point declaration, local variables and standard I/O.
-
-The `@_start` directive is not a decorator or a macro. It is a more convenient representation of:
-
-```carla
-..@import("entry");
+```text
+Hello, World in Carla!
 ```
 
-## Syntax & Abstraction
-
-Carla prioritizes **explicitness** and **predictability**:
-
-- Keywords have a single, unambiguous meaning.
-- Data grouping is done through **tuples** instead of traditional structs.
-- Behavior can be attached to types via `extend`.
-- Compile-time evaluation (`constexpr`) allows target-specific code selection.
-- Direct control over memory, syscalls and hardware is first-class.
-
-The language sits at a **systems programming** level of abstraction: close enough to the metal for manual memory management and architecture-specific code, yet structured enough to support higher-level organization when desired.
-
-### Multi-paradigm by design
-
-Carla natively supports three paradigms, which can be used separately or combined:
-
-- **Procedural:** direct control over execution and explicit operations.
-- **Object-Oriented Programming (OOP):** encapsulation, instance-oriented design and organization of behavior around data.
-- **Data-Oriented Design (DOD):** explicit data organization, predictable memory layouts and attention to how data is accessed and processed.
-
-A common and intentional pattern is **OOP on top of DOD**: define data as tuples, then extend them with methods.
-
-```carla
-using Person = |int, string|;
-
-extend Person {
-    Person make = fn(int age, cstr_z name) {
-        return age, name.to_string();
-    }
-
-    void show_name = fn(self) {
-        if var age, name = self.*; false {};
-        stdio.println("%", name);
-    }
-}
-
-@_start
-int main = fn() {
-    let p := Person.make(14, "Lucas");
-    p.show_name(); -- Lucas
-    Person.show_name(&p); -- Lucas
-}
-```
-
-This keeps data layout explicit and predictable (DOD) while still allowing method-style organization (OOP) when it improves clarity.
-
-## Design Philosophy
-
-Carla follows a set of deliberate design principles that influence its syntax, semantics, memory model and compiler architecture. These are not universal rules for programming languages. Some reflect the developer's own preferences, with the goal of creating a language that is consistent, predictable and enjoyable to work with.
-
-### No runtime global variables
-
-Carla intentionally avoids runtime global variables. Runtime state should belong to an explicit instance or execution context rather than being implicitly shared across the whole program.
-
-Compile-time globals are an exception, since they belong to the compilation process rather than the runtime execution model:
-
-```carla
-const kilobyte := 1024;
-```
-
-This separates compile-time configuration and computation from runtime state.
-
-### Instance-bound data by default
-
-Data is associated with an instance by default. This encourages explicit ownership and reduces reliance on implicit shared state: instead of data that exists independently of its context, Carla encourages organizing it around the instances and execution contexts that use it.
-
-### Tuples instead of structs
-
-Carla deliberately does not use `struct` or `union` declarations. Tuples are the fundamental mechanism for grouping data:
-
-```carla
-using Person = |int, string|;
-```
-
-Tuples represent grouped values without a separate structure declaration system. This is a conscious language-design decision, not an attempt to reproduce the traditional C type model.
-
-### Single-purpose keywords
-
-**A keyword has one meaning.** Keywords are not overloaded with unrelated interpretations depending on context, which keeps the language explicit and easier to parse and reason about.
-
-### Syntax as a deliberate choice
-
-Carla's syntax is shaped by its own goals rather than by the expectation that it should imitate an existing language. It prioritizes explicitness and consistency, clear distinctions between language constructs, explicit declarations and the avoidance of unnecessary ambiguity.
-
-## Goals
-
-- A complete programming language with its own ecosystem.
-- A straightforward embedding interface for external applications and systems.
-- Flexible integration with different architectures, runtimes and execution environments.
-- An extensible compilation and code generation architecture.
-- A project-oriented configuration and build workflow.
-- A lightweight foundation suitable for both general-purpose systems and low-level development.
-
-## Compiler Architecture
-
-### Morgana
-
-[Morgana](https://github.com/devlucasfs/morgana) is Carla's machine-code generation backend. It turns the compiler's target-specific representation into machine-level output and controls how Carla programs are lowered and generated for each architecture.
-
-Carla does not intend to rely on LLVM or QBE as mandatory intermediate compiler infrastructures. Morgana offers a more direct and adaptable relationship with the code generation process. This allows Carla to:
-
-- Maintain control over its internal compilation model.
-- Implement target-specific code generation.
-- Evolve the backend alongside the language's semantics.
-- Extend support for architectures and instruction sets.
-- Accept direct community contributions to code generation.
-
-Morgana is designed to make new architectures, instruction sets and target-specific capabilities straightforward to integrate, without requiring the compiler architecture to be redesigned whenever a new target or capability is introduced.
+`@_start` is shorthand for `..@import("entry");`, which provides the entry point that calls `main`.
 
 > [!NOTE]
-> **Carla itself is not responsible for the number of architectures and operating systems that are supported. That is Morgana's responsibility.** Support for a new architecture or OS is added to Morgana, and Carla uses it through the backend. For the list of supported targets, see the [Morgana repository](https://github.com/devlucasfs/morgana).
+> To keep the other examples short, they leave out `..@import("basic");`, `const io := @import("stdio");` and the `main` function. Lines after `-- in main` go inside `main`.
 
-## Compile-Time Environment
+## Language tour
 
-Carla provides a compile-time environment that allows projects to define and evaluate information before the final program is generated. It is used for target selection, project-specific definitions and other compilation decisions that should not become runtime state.
+### Variables and constants
 
-### Runa
+```carla
+const limit := 4 * 1024;      -- compile-time constant
 
-[Runa](https://github.com/devlucasfs/runa) is a Lua-based runtime used by Carla to manage project-level compile-time definitions.
-
-Runa allows the compilation process to inspect, read, modify and generate definitions associated with the current project. This means project-specific language behavior and compilation configuration do not need to be hardcoded into the compiler: a workspace can define its own compile-time values and use them to influence compilation.
-
-Runa definitions are project-scoped, so different workspaces can customize their compilation environment without introducing unnecessary global runtime state.
-
-### Eva
-
-[Eva](https://github.com/carla-repos/eva) is Carla's declarative configuration language. It represents structured project data through namespaces, nested values, lists, references and utility functions.
-
-Carla uses an Eva file named `target.eva` to describe project-level configuration, such as the selected architecture, operating system and other target settings.
-
-Eva is not limited to static key-value pairs. Its runtime interpretation allows values to be resolved through functions and references. For example:
-
-```eva
-@paths
-home: env("HOME")
+-- in main
+let a := 5;                   -- inferred type
+int b = 6;                    -- explicit type
+int c;                        -- declared now, assigned later
+c = a + b;
+c += 1;
+c++;
+io.printf("% %\n", c, limit);
 ```
 
-Here, `env()` resolves an environment variable and provides its value to the configuration. Eva acts as the configuration layer between a workspace and the compilation tooling, so each project can describe its own environment without turning those settings into global language state.
+```text
+13 4096
+```
 
-## Build Orchestration
+Comments start with `--`. Integers can be decimal, hexadecimal (`0xFF`) or octal (`0o17`).
 
-### Samar and the `Sake` file
+There are **no implicit conversions** between types. A literal adapts to the type it is used with; anything else needs `as`:
 
-[Samar](https://github.com/devlucasfs/samar) is a portable build language used by Carla through its project-level `Sake` file.
+```carla
+-- in main
+let big := 300;
+let small := big as ubyte;
+io.printf("%\n", small);
+```
 
-`Sake` describes the operations that Carla's build workflow should execute. Rather than hardcoding every build operation into Carla, projects define their own dependencies, runners, conditions and target-specific commands. Samar is the orchestration layer that connects the compiler and backend to the tools a target requires. This includes:
+```text
+44
+```
 
-- Checking whether required tools are installed.
-- Declaring dependencies for specific architectures and operating systems.
-- Running assemblers, linkers and other external tools.
-- Defining build operations through runners.
-- Handling conditional build steps.
-- Overriding default SDK build behavior for individual projects.
+Two details about precedence: expressions are grouped with `.( )`, and `as` reads a whole type, so write `.(x as int) * 2`. Without the group, `int *` would be read as a pointer type.
 
-A dependency can reference a rule that handles a missing tool:
+### Types
 
-```Sake
-rule package {
-    die "{@} is not installed."
+| Types | Meaning |
+| --- | --- |
+| `int`, `uint` | Signed / unsigned integer with the size of the target's word |
+| `int8` `byte` `ibyte`, `uint8` `ubyte` `char` | 8 bits |
+| `int16` `short` `ishort`, `uint16` `ushort` | 16 bits |
+| `int32` `word` `iword`, `uint32` `uword` | 32 bits |
+| `int64` `long` `ilong`, `uint64` `ulong` | 64 bits |
+| `bool` | `true` / `false` |
+| `T*`, `generic_ptr`, `fn_ref` | Typed pointer, untyped pointer, function address |
+| `c_strz` | NUL-terminated text (the type of `"..."`) |
+| `string`, `heap_string` | Length and pointer, from `@import("basic")` |
+| `\|A, B\|`, `.[T; N]` | Tuple, array |
+
+`using Name = Type;` gives a type a name.
+
+### Functions and returns
+
+A function is a declaration whose value is a `fn`. There are three ways to return:
+
+```carla
+int implicit = fn(int x) { x + 1 }            -- last expression, no `;`
+int explicit = fn(int x) { return x + 2; }    -- keyword, always with `;`
+int one_line = fn(int x) -> x + 3;            -- single expression
+
+-- in main
+io.printf("% % %\n", implicit(1), explicit(1), one_line(1));
+```
+
+```text
+2 3 4
+```
+
+**Implicit return:** the last expression of the body is the result when it has *no* `;`. With a `;` it is only a statement.
+
+**`return`** leaves the function right there, so it is the one to use for early exits:
+
+```carla
+int clamp = fn(int x) {
+    if x > 100 : return 100;
+    if x < 0 : return 0;
+    x
 }
+
+-- in main
+io.printf("% % %\n", clamp(500), clamp(-3), clamp(42));
 ```
 
-Dependencies can be declared for a specific target:
+```text
+100 0 42
+```
 
-```Sake
-architecture x86_64
+**Several values** are returned as a tuple, and both forms work, with or without the keyword:
 
-x86_64::linux {
-    dependencies {
-        as => package
-        ld => package
+```carla
+|int, bool| find = fn(int x) {
+    if x > 2 { return x * 2, true; }
+    0, false
+}
+
+-- in main
+if let value, ok := find(4); ok { io.printf("%\n", value); }
+```
+
+```text
+8
+```
+
+### If and else
+
+```carla
+c_strz size_of = fn(int x) {
+    if x > 100 { "big" } else if x > 10 { "medium" } else { "small" }
+}
+
+-- in main
+io.println(size_of(50));
+```
+
+```text
+medium
+```
+
+As above, an `if` with an `else` can be the value of a function or block, as long as every branch has the same type. Conditions must be `bool`: write `x != 0`, not `x`.
+
+#### Without a block
+
+`:` replaces the braces when the body is a single statement:
+
+```carla
+int pick = fn(int x) { if x > 3 : 10 else : 20 }
+
+-- in main
+let x := 5;
+if x > 3 : io.println("big");
+if x > 9 : io.println("huge"); else : io.println("not huge");
+if x == 1 : io.println("one"); else if x == 5 : io.println("five"); else : io.println("other");
+io.printf("% %\n", pick(5), pick(1));
+```
+
+```text
+big
+not huge
+five
+10 20
+```
+
+Calls, `return`, `break` and `continue` can follow the `:`. Declarations, assignments and `++` / `--` need `{ }`.
+
+#### With a binding
+
+An `if` can bind names before testing its condition. `let` keeps them inside the `if`; `var` leaves them in the surrounding scope. `_` ignores a value.
+
+```carla
+|int, c_strz| parse = fn(int x) {
+    if x < 0 { return -1, "negative number"; }
+    x, nullptr
+}
+
+-- in main
+if let value, err := parse(-4); err != nullptr { io.println(err); }
+
+if var n, _ := parse(8); false {}
+io.printf("%\n", n);
+```
+
+```text
+negative number
+8
+```
+
+`if var ...; false {}` is the idiom for destructuring a tuple into the current scope. With notes, [`@destruct`](#destruct) is shorter.
+
+### Switch
+
+```carla
+c_strz describe = fn(int status) {
+    switch status {
+        case 200: "ok"
+        case 301, 302: "redirect"
+        case let code where code >= 500: "server error"
+        default: "unknown"
     }
 }
+
+-- in main
+io.println(describe(200));
+io.println(describe(302));
+io.println(describe(503));
+io.println(describe(404));
 ```
 
-A runner defines a build operation:
+```text
+ok
+redirect
+server error
+unknown
+```
 
-```Sake
-runner binary {
-    log "Building Carla project..."
+| Form | Matches |
+| --- | --- |
+| `case 1:` | One value |
+| `case 1, 2, 3:` | Any of the values |
+| `case 1, 2 where cond:` | One of the values, if the guard is also true |
+| `case let x:` | Anything, with the value bound to `x` |
+| `case let x where cond:` | Anything that passes the guard |
+| `default:` | Whatever is left |
+
+Cases are tested in order and **never fall through**, so there is no `break`. An arm can have several statements, and without a `default` an unmatched value simply does nothing:
+
+```carla
+-- in main
+let x := 3;
+switch x {
+    case 2, 3 where x != 3: io.println("guarded");
+    case 3:
+        io.println("first");
+        io.println("second");
 }
 ```
 
-Runners can execute multiple statements, including shell commands:
+```text
+first
+second
+```
+
+### Loops
+
+#### While
+
+```carla
+int next = fn(int x) { x + 1 }
+
+-- in main
+let i := 0;
+while i < 3 { i++; }
+
+while let n := next(i); n < 8 { i = n; }    -- the binding runs again on every turn
+io.printf("%\n", i);
+```
+
+```text
+7
+```
+
+#### Repeat ... while
+
+Runs the body first and tests afterwards, so it always runs at least once. The final `;` is required.
+
+```carla
+-- in main
+let i := 10;
+repeat {
+    io.printf("i is %\n", i);
+    i++;
+} while i < 3;
+```
+
+```text
+i is 10
+```
+
+#### For
+
+```carla
+-- in main
+for let i : 0..3 { io.printf("% ", i); }             -- range, end not included
+for 0..2 { io.print("x "); }                          -- no variable
+for int i = 0; i < 6; i += 2 { io.printf("% ", i); }  -- C style
+io.println("");
+```
+
+```text
+0 1 2 x x 0 2 4
+```
+
+`break` and `continue` work in every loop, and all of them accept the `:` form:
+
+```carla
+void tick = fn(int* n) { n.* += 1; }
+
+-- in main
+let n := 0;
+while n < 3 : tick(&n);
+repeat : tick(&n); while n < 5;
+
+for let i : 0..10 {
+    if i == 1 : continue;
+    if i == 4 : break;
+    io.printf("% ", i);
+}
+io.printf("n=%\n", n);
+```
+
+```text
+0 2 3 n=5
+```
+
+### Value blocks
+
+A variable can be computed by its own block. The block states its type, `{ type -> ... }`, and its last expression is the value. Names declared inside don't leak out.
+
+```carla
+-- in main
+let age := 20;
+
+let next_decade := { int ->
+    let tens := age / 10;
+    tens * 10 + 10
+};
+
+let label := { c_strz ->
+    switch age {
+        case let n where n < 18: "minor"
+        default: "adult"
+    }
+};
+
+io.printf("% %\n", next_decade, label);
+```
+
+```text
+30 adult
+```
+
+### Defer
+
+Runs a call when the function ends, last one first.
+
+```carla
+void bye = fn(c_strz who) { io.println(who); }
+
+-- in main
+defer bye("first deferred");
+defer bye("second deferred");
+io.println("body");
+```
+
+```text
+body
+second deferred
+first deferred
+```
+
+## Data
+
+### Tuples
+
+Carla has no `struct` or `union`: data is grouped in tuples, laid out in declaration order.
+
+```carla
+using Person = |int, c_strz|;
+
+Person make = fn() { 7, "Lucas" }
+void birthday = fn(Person* p) { p->0.* += 1; }
+
+-- in main
+let p := make();
+birthday(&p);
+
+let q := .(Person { 30, "Ana" });      -- built in place
+
+if let age, name := p; true { io.printf("% %\n", name, age); }
+if let age, name := q; true { io.printf("% %\n", name, age); }
+```
+
+```text
+Lucas 8
+Ana 30
+```
+
+`p->0` is a pointer to member 0 and `p->0.*` is the member itself, to read or write.
+
+### Arrays
+
+```carla
+-- in main
+let a := .[int32; 3] { 1, 2, 3 };
+a[1] = 20;
+
+let sum := 0 as int32;
+for let i : 0..3 { sum += a[i]; }
+
+let buffer := .[ubyte; 16] {::};      -- only reserves the space
+buffer[0] = 9;
+
+io.printf("% %\n", sum, buffer[0]);
+```
+
+```text
+24 9
+```
+
+### Pointers
+
+```carla
+-- in main
+let x := 1;
+let p := &x;        -- address of a variable
+p.* = 10;           -- write through it
+let t := &&5;       -- address of a temporary
+io.printf("% %\n", x, t.*);
+```
+
+```text
+10 5
+```
+
+The null pointer is `nullptr`. Heap memory comes from `alloc(size)` and goes back with `dump(ptr)`.
+
+### Extensions
+
+`extend` attaches functions to any type, including the built-in ones. `self` is always a pointer to the value.
+
+```carla
+using Person = |int, c_strz|;
+
+extend Person {
+    Person make = fn(int age, c_strz name) { age, name }
+    void birthday = fn(self) { self->0.* += 1; }
+    void show = fn(self) {
+        if let age, name := self.*; true { io.printf("% is %\n", name, age); }
+    }
+}
+
+extend int {
+    int twice = fn(self) { self.* * 2 }
+}
+
+-- in main
+let p := Person.make(14, "Lucas");     -- no self: called on the type
+p.birthday();
+p.show();
+Person.show(&p);                        -- the same call, written out
+Person.make(3, "Ana")::show();          -- `::` accepts a temporary
+io.printf("%\n", 21::twice());
+```
+
+```text
+Lucas is 15
+Lucas is 15
+Ana is 3
+42
+```
+
+Extending `.[T; N]` covers arrays of every length, and `N` is available inside:
+
+```carla
+extend .[int32; N] {
+    int32 sum = fn(self) {
+        let total := 0 as int32;
+        for let i : 0 as ulong..N { total += self.*[i]; }
+        total
+    }
+}
+
+-- in main
+let a := .[int32; 3] { 1, 2, 3 };
+io.printf("%\n", a.sum());
+```
+
+```text
+6
+```
+
+## Abstraction
+
+### Concepts
+
+A concept lists the extended functions a type must have, each one with its return type. A function declared with `fn<T>(T: Concept name)` accepts any type that satisfies it, and this is checked at compile time.
+
+```carla
+concept Scalable = T where (int) T.twice && (int) T.half;
+
+extend int {
+    int twice = fn(self) { self.* * 2 }
+    int half = fn(self) { self.* / 2 }
+}
+
+extend int32 {
+    int twice = fn(self) { .(self.* as int) * 2 }
+    int half = fn(self) { .(self.* as int) / 2 }
+}
+
+int both = fn<T>(T: Scalable v) { v.twice() + v.half() }
+
+-- in main
+let a := 10;
+let b := 20 as int32;
+io.printf("% %\n", both(a), both(b));
+```
+
+```text
+25 50
+```
+
+A type that lacks one of the functions is rejected:
+
+```text
+Type `bool` does not satisfy concept `Scalable`: missing extended method `.twice`
+```
+
+For now the value has to fit in a machine word. To use a concept with a tuple, extend a pointer to it:
+
+```carla
+concept Shape = T where (int) T.area;
+
+using Square = |int, int|;
+using SquareRef = Square*;
+
+extend SquareRef {
+    int area = fn(self) {
+        let p := self.*;
+        return .(p->0.*) * .(p->1.*);
+    }
+}
+
+Square make = fn(int w, h) { w, h }
+int double_area = fn<T>(T: Shape s) { s.area() * 2 }
+
+-- in main
+let s := make(3, 4);
+io.printf("%\n", double_area(&s as SquareRef));
+```
+
+```text
+24
+```
+
+### Overloads
+
+Functions can share a name when their parameters differ. The arguments choose which one runs.
+
+```carla
+void show = fn(c_strz text) { io.println(text); }
+void show = fn(int n) { io.printf("number %\n", n); }
+
+-- in main
+show("text");
+show(5);
+```
+
+```text
+text
+number 5
+```
+
+### Variadic functions
+
+`[]T` takes any number of `T`s, as a tuple with the count and a pointer to the first. `[]dyn` takes values of any type, with their type names. Without a name, the parameter is called `varargs`.
+
+```carla
+int sum = fn([]int nums) {
+    if var count, list := nums; false {}
+    let total := 0;
+    for let i : 0 as ulong..count { total += list[i]; }
+    total
+}
+
+void kinds = fn([]dyn) {
+    if var count, types, values := varargs; false {}
+    for let i : 0 as ulong..count { io.println(types[i]); }
+}
+
+-- in main
+io.printf("% %\n", sum(1, 2, 3), sum());
+kinds(1, "a", true);
+```
+
+```text
+6 0
+int
+c_strz
+bool
+```
+
+### Namespaces and aliases
+
+```carla
+namespace math {
+    int twice = fn(int x) { x * 2 }
+    int four_times = fn(int x) { twice(twice(x)) }
+    namespace deep { int thrice = fn(int x) { x * 3 } }
+}
+
+set_symbol! double = math.twice;     -- another name for the same symbol
+set_symbol! m = math;                -- works for namespaces too
+
+-- in main
+io.printf("% % % %\n", math.four_times(2), math.deep.thrice(2), double(4), m.twice(5));
+```
+
+```text
+8 6 8 10
+```
+
+### Macros
+
+The precompiler expands `@define` and `@for`, which is handy to repeat an `extend` over many types:
+
+```carla
+@define SQUARE(T) {
+    extend T { T square = fn(self) { self.* * self.* } }
+}
+
+@for t in (int, int32) { SQUARE($t) }
+
+-- in main
+let x := 5;
+io.printf("%\n", x.square());
+```
+
+```text
+25
+```
+
+## Type reflection
+
+Carla can inspect types **at compile time**: names, sizes, offsets and the notes of each tuple member. The results are plain values in your program, so there is no runtime type information to carry around.
+
+### Notes
+
+A tuple member can have a note between backticks: `key:"value"` pairs separated by spaces, like Go's struct tags. Notes are metadata and never change the type, its layout or its identity.
+
+```carla
+using Person = |int `id:"id" json:"user_id"`, byte `id:"age" json:"years"`|;
+
+-- in main
+io.println(@note(Person, 1, "json"));
+```
+
+```text
+years
+```
+
+By convention, `id` is the member's name and `json` is its key in JSON. Any other key is yours to use.
+
+### Builtins
+
+`T / v` means that the builtin accepts either a type or a value. Indexes and keys must be literals.
+
+| Builtin | Gives |
+| --- | --- |
+| [`@typeof(v)`](#typeof) | The type of `v`, usable where a type goes |
+| [`@typename(T / v)`](#typename) | `c_strz` with the name of the type |
+| [`@sizeof(T / v)`](#sizeof-alignof-and-offsetof) | Size in bytes |
+| [`@alignof(T / v)`](#sizeof-alignof-and-offsetof) | Alignment in bytes |
+| [`@offsetof(T / v, i)`](#sizeof-alignof-and-offsetof) | Offset of member `i` in bytes |
+| [`@typeinfo(T / v)`](#typeinfo) | `\|c_strz name, int size, int align, int fields\|` |
+| [`@fieldinfo(T / v, i)`](#fieldinfo) | `\|c_strz type, int offset, int size, c_strz note\|` |
+| [`@note(T / v, i, "key")`](#note-and-hasnote) | `c_strz` with the value of a key |
+| [`@hasnote(T / v, i, "key")`](#note-and-hasnote) | `bool` |
+| [`@fieldindex(T / v, "key", "value")`](#fieldindex) | Index of the member with that note |
+| [`@field(ptr, "key", "value")`](#field) | The member itself, to read or write |
+| [`@destruct(v)`](#destruct) | Declares one variable per member |
+| [`@json(v / ptr)`](#json) | `heap_string` with the value as JSON |
+
+The examples below use these declarations:
+
+```text
+using Person = |int `id:"id" json:"user_id"`, byte `id:"age" json:"years"`|;
+Person make = fn() { 7, 14 as byte }
+```
+
+#### typeof
+
+```carla
+-- in main
+let p := make();
+@typeof(p) copy = p;
+io.println(@typename(copy));
+```
+
+```text
+Person
+```
+
+#### typename
+
+```carla
+-- in main
+let n := 5;
+io.println(@typename(Person));
+io.println(@typename(byte*));
+io.println(@typename(n));
+```
+
+```text
+Person
+byte*
+int
+```
+
+#### sizeof, alignof and offsetof
+
+```carla
+-- in main
+io.printf("% % %\n", @sizeof(Person), @alignof(Person), @offsetof(Person, 1));
+```
+
+```text
+16 8 8
+```
+
+#### typeinfo
+
+`fields` is 0 when the type isn't a tuple.
+
+```carla
+-- in main
+if let name, size, align, fields := @typeinfo(Person); true {
+    io.printf("%: size %, align %, % fields\n", name, size, align, fields);
+}
+```
+
+```text
+Person: size 16, align 8, 2 fields
+```
+
+#### fieldinfo
+
+```carla
+-- in main
+if let type, offset, size, note := @fieldinfo(Person, 1); true {
+    io.printf("% at %, % byte, %\n", type, offset, size, note);
+}
+```
+
+```text
+byte at 8, 1 byte, id:"age" json:"years"
+```
+
+#### note and hasnote
+
+`@note` is a compile error when the key doesn't exist.
+
+```carla
+-- in main
+io.println(@note(Person, 0, "json"));
+if @hasnote(Person, 0, "xml") : io.println("has xml"); else : io.println("no xml");
+```
+
+```text
+user_id
+no xml
+```
+
+#### fieldindex
+
+```carla
+-- in main
+io.printf("%\n", @fieldindex(Person, "id", "age"));
+```
+
+```text
+1
+```
+
+#### field
+
+Finds a member by its note instead of its position, through a pointer. It is the real member, not a copy, so it can also be assigned.
+
+```carla
+byte age_of = fn(Person* p) { return @field(p, "id", "age"); }
+void set_age = fn(Person* p) { @field(p, "id", "age") = 30; }
+
+-- in main
+let p := make();
+set_age(&p);
+io.printf("%\n", age_of(&p));
+```
+
+```text
+30
+```
+
+#### destruct
+
+Declares a variable for each member, named after its `id` note or after another key. Members without that note are skipped.
+
+```carla
+-- in main
+let p := make();
+
+@destruct(p);
+io.printf("% %\n", id, age);
+
+@destruct(p, "json");
+io.printf("% %\n", user_id, years);
+```
+
+```text
+7 14
+7 14
+```
+
+### JSON
+
+`@json(value)` serializes any supported type. It is built on the same reflection: the compiler walks the type and writes the keys and offsets into the program, and the `json` module only appends to a buffer.
+
+```carla
+..@import("json");
+
+using Address = |string `json:"street"`, uint16 `json:"number"`|;
+using Person = |int `id:"id" json:"user_id"`, byte `id:"age"`,
+                Address `json:"address"`, int `json:"-"`|;
+
+Person make = fn() {
+    7, 14 as byte, Address { "Main \"St\""::to_string(), 12 as uint16 }, 999
+}
+
+-- in main
+let p := make();
+let text := @json(p);
+defer text.deinit();
+io.println(text);
+
+let nums := .[int32; 3] { 1, -2, 3 };
+let list := @json(nums);
+defer list.deinit();
+io.println(list);
+```
+
+```text
+{"user_id":7,"age":14,"address":{"street":"Main \"St\"","number":12}}
+[1,-2,3]
+```
+
+| Carla | JSON |
+| --- | --- |
+| Tuple with `json` or `id` notes | Object. The key is the `json` note, or else the `id` one |
+| Member with `json:"-"` | Left out |
+| Tuple without those notes, array | Array |
+| Integers, `char` | Number |
+| `bool` | `true` / `false` |
+| `string`, `heap_string`, `c_strz` | Escaped string, or `null` for a null pointer |
+
+The result is allocated, so free it with `.deinit()`. Inside an extension, use `@json(self)`. Pointer members, repeated keys and members without a name are compile errors.
+
+## Imports
+
+```carla
+const io := @import("stdio");     -- everything under the name `io`
+..@import("strings");             -- straight into this file, like a C #include
+
+-- in main
+io.println("imported");
+```
+
+```text
+imported
+```
+
+- Direct imports are included only once. To allow repetition, start the file with `@pragma always`.
+- Inside a library, `@outside { ..@import("strings"); }` keeps those imports out of the namespace the library is imported into.
+
+The standard library is deliberately small:
+
+| Module | Contents |
+| --- | --- |
+| `basic` | The essentials, currently `strings` |
+| `strings` | `string`, `heap_string`, `trim`, conversions |
+| `stdio` | `print`, `println`, `printf`, `sprintf`, buffered output |
+| `memory` | `alloc`, `dump` |
+| `json` | Runtime half of `@json` |
+| `errors` | The `error` type and `err()` / `what()` |
+| `sys` | `read`, `write` |
+| `net/request`, `net/dns` | TCP client and DNS lookup |
+| `entry` | Program entry point |
+
+In `printf`, `%` takes the next argument, `%:N` takes argument `N` (from 0) and `%%` prints a percent sign.
+
+## Compile-time evaluation
+
+`constexpr` includes a block only when its condition is true for the target, so the other implementations never reach the program. Conditions are Lua expressions, evaluated by [Runa](#architecture) with the definitions in `core/constexpr.lua`, which each project can change.
+
+```carla
+c_strz platform = fn() {
+    constexpr(runa: os == Linux) { return "linux"; }
+    constexpr(runa: os == Windows) { return "windows"; }
+    "other"
+}
+
+-- in main
+io.println(platform());
+```
+
+```text
+linux
+```
+
+## Low level
+
+```carla
+void hello = fn() { io.println("called through a fn_ref"); }
+void run = fn(fn_ref callback) { fn callback(); }
+
+-- in main
+syscall! 0x1(1, "straight from the kernel\n", 25);     -- Linux x86_64 `write`
+run(::hello);                                           -- `::name` is a function's address
+```
+
+```text
+straight from the kernel
+called through a fn_ref
+```
+
+| Keyword | Use |
+| --- | --- |
+| `syscall! 0xNN(...)` | Direct system call |
+| `extern T name = fn(...);` | Declares a function defined elsewhere |
+| `export T name = fn(...) {...}` | Keeps the raw symbol name, without ABI mangling |
+| `sizeof(T)` | Size of a type, the short form of `@sizeof` |
+
+## Projects and tooling
+
+```text
+workspace/
+├── src/main.crl          entry file
+├── core/constexpr.lua    compile-time definitions
+├── target.eva            project configuration (entry file, targets, precompiler)
+├── Sake                  build operations
+└── target/               generated artifacts
+```
+
+| Command | Description |
+| --- | --- |
+| `carla init` | Makes the current folder a Carla project |
+| `carla build` | Compiles the project (`-t` target, `-m` entry file, `-o` output formats, `-l` libs) |
+| `carla upload` | Flashes the program to a microcontroller (`-t` target, `-m` board, `-d` device, `-b` baud rate) |
+| `carla pkg` | Installs (`-i author@lib`) or updates (`-u author@lib`) packages; `-g` uses the global libs path |
+| `carla version`, `carla help` | Version, and every command with its flags |
+
+### `target.eva`
+
+Written in **Eva**, a declarative configuration language with namespaces, lists, references and functions such as `env("HOME")`:
+
+```eva
+@target
+main: "src/main.crl"
+constexpr: "core/constexpr.lua"
+artifacts: [ "auto" ]
+```
+
+`"auto"` builds for the current machine. List several targets to cross-compile the same code.
+
+### `Sake`
+
+Written for **Samar**, the build language that connects the compiler to assemblers, linkers and other tools. A new project only inherits the default rules, and can override them:
 
 ```Sake
+amends "{env:HOME}/.carla/Basic"
+
 runner binary {
     `as {file} -o {object}`
     `ld {object} -o {elf}`
 }
 ```
 
-This lets Carla projects use existing toolchains without a dedicated wrapper for every external command. Samar also supports conditional operations and project-level overrides, so a shared build configuration can be maintained while each workspace replaces or extends the behavior it needs.
+It can also declare dependencies for each architecture and OS, and rules for missing tools.
 
-## Project Structure
+## Benchmarks
 
-A Carla project is organized around a workspace containing its source code, project configuration, compile-time definitions, build description and generated target artifacts:
+The same algorithm written the same way in each language, single-threaded. Times are in milliseconds, the median of 10 runs of the whole process; lower is better.
 
-```text
-workspace/
-├── target/
-├── src/
-│   └── main.crl
-├── core/
-│   └── constexpr.lua
-├── target.eva
-└── Sake
+| Benchmark | Carla | Go | Rust | Zig |
+| --- | ---: | ---: | ---: | ---: |
+| `fib` | **302** | 460 | 284 | 288 |
+| `ackermann` | **109** | 268 | 110 | 159 |
+| `tak` | **656** | 875 | 802 | 931 |
+| `nqueens` | **173** | 185 | 172 | 165 |
+| `collatz` | **213** | 490 | 272 | 213 |
+| `gcd` | **164** | 165 | 164 | 164 |
+| `primes` | **412** | 414 | 413 | 413 |
+| `modpow` | **70** | 67 | 69 | 68 |
+| `fnv` | **298** | 299 | 297 | 297 |
+| `crc32` | **396** | 397 | 395 | 400 |
+| `strsearch` | **179** | 222 | 173 | 175 |
+| `life` | **383** | 556 | 404 | 406 |
+| `insertion` | **147** | 246 | 153 | 152 |
+| `quicksort` | **303** | 317 | 308 | 292 |
+| `heapsort` | **303** | 327 | 336 | 310 |
+| `bsearch` | **409** | 509 | 506 | 415 |
+| `sieve` | **351** | 352 | 352 | 349 |
+| `sum` | **64** | 255 | 65 | 252 |
+| `matmul` | **37** | 54 | 47 | 37 |
+| `floyd` | **63** | 94 | 83 | 64 |
+| `knapsack` | **199** | 203 | 182 | 196 |
+| `lcs` | **384** | 386 | 406 | 374 |
+| `chase` | **503** | 493 | 497 | 495 |
+| `hashtable` | **387** | 391 | 372 | 351 |
+| **Geometric mean** (Carla = 1, lower is better) | **1.00** | 1.29 | 1.05 | 1.08 |
+| **Binary size** (`fib`, default build) | **14 KiB** | 2,496 KiB | 4,247 KiB | 3,754 KiB |
+
+Over the 24 programs, Go takes 1.29 times Carla's time on average, Zig 1.08 and Rust 1.05. Counting a difference of up to 5% as a tie:
+
+| Carla against | Faster | Level | Slower |
+| --- | ---: | ---: | ---: |
+| Go | 13 | 11 | 0 |
+| Rust | 8 | 14 | 2 |
+| Zig | 4 | 19 | 1 |
+
+It still loses by more than 5% in `hashtable` (10% to Zig), `knapsack` (9% to Rust) and `fib` (6% to Rust). Carla's binaries are the smallest by a wide margin, although the other sizes include debug information and symbols that can be stripped.
+
+- **Machine:** AMD Ryzen 5 4600G, Linux x86_64, `powersave` governor, each program pinned to one core.
+- **Compilers:** this repository's Carla with a Morgana that has the x86_64 optimizer (`x86_64-linux/optimize.hpp` and `regalloc.hpp`), Go 1.27.5, Rust 1.96.0 (`-C opt-level=3`), Zig 0.17.1 (`-O ReleaseFast`).
+- **Input:** `n` is read at run time, so no compiler can solve the problem while building. Every run checks that all languages print the same result.
+- **Jai** isn't in the table because its compiler is in closed beta and wasn't available to measure.
+
+These are small integer programs, not whole applications, and floating point is missing because Carla doesn't support it yet. The sources are in [`benchmarks/`](./benchmarks); to repeat the measurements:
+
+```sh
+python3 benchmarks/run.py                       # everything, about 6 minutes
+python3 benchmarks/run.py --only fib quicksort  # just some of them
+python3 benchmarks/run.py --cache               # measures only Carla again, the others come from the last --cache run
+CARLA=path/to/carla python3 benchmarks/run.py   # with another Carla binary
 ```
 
-| Path | Purpose |
+## Design philosophy
+
+- **Explicit and predictable.** No implicit conversions, and no hidden allocations in the core language.
+- **A keyword has one meaning**, whatever the context.
+- **Tuples instead of structs.** One mechanism for grouping data, with a visible layout.
+- **No runtime global variables.** State belongs to an instance or to an execution context. Only compile-time constants are global.
+- **Multi-paradigm.** Procedural, object-oriented and data-oriented code can be mixed. The usual pattern is OOP on top of DOD: define the data as a tuple, then extend it.
+- **A small core.** The standard library is closer to C's than to a large runtime's. Hardware abstraction layers are planned for the primary architectures, with the others left to community libraries.
+- **Embeddable.** Carla should adapt to the host system, not the other way around.
+
+## Architecture
+
+| Component | Role |
 | --- | --- |
-| `target/` | Stores generated artifacts and target-specific output. |
-| `src/` | Contains the project's Carla source files. |
-| `src/main.crl` | The project's main Carla source file. |
-| `core/` | Contains project-level compile-time definitions and supporting files. |
-| `core/constexpr.lua` | Lua definitions used by the project's compile-time environment. |
-| `target.eva` | Defines the project's configuration through Eva. |
-| `Sake` | Defines the project's build operations through Samar. |
+| **Carla** | The language and its compiler (this repository) |
+| [**Morgana**](https://github.com/devlucasfs/morgana) | Machine-code backend. Carla doesn't depend on LLVM or QBE |
+| [**Runa**](https://github.com/devlucasfs/runa) | Lua-based compile-time environment, used by `constexpr` |
+| [**Norn**](https://github.com/devlucasfs/norn) | Precompiler: `@import`, `@outside`, `@define`, `@for` |
+| [**Eva**](https://github.com/carla-repos/eva) | Configuration language of `target.eva` |
+| [**Samar**](https://github.com/devlucasfs/samar) | Build orchestration, through the `Sake` file |
 
-## Compile-Time Evaluation
+> [!NOTE]
+> The supported architectures and operating systems are defined by Morgana, not by Carla. See the [Morgana repository](https://github.com/devlucasfs/morgana) for the list.
 
-Carla provides compile-time evaluation through `constexpr`. The compiler evaluates conditions before generating the final code for a target, and, unlike runtime conditionals, these conditions can determine whether a particular implementation is included in the generated program at all.
+## Known limitations
 
-Conditions are written as Lua expressions through the `runa:` evaluator:
+These are current gaps in the alpha, not design decisions:
 
-```carla
-int read = fn(int fd, byte* buf, uint size) {
-    constexpr(runa: os == Linux and arch == x86_64)
-    {
-        return syscall! 0x0(fd, buf, size);
-    }
-}
-```
+- **Concepts** only accept values that fit in a machine word, and a function can't have two parameters with the same concept.
+- **Inclusive ranges** (`0..=9`) are rejected by the precompiler. Use `0..10`.
+- **`let p := T { ... };`** with a tuple needs a group: `let p := .(T { ... });`. Arrays don't.
+- **Arrays inside tuples** (`|.[int; 2], int|`) can be measured, but not built.
+- **`@field(&p, ...)`** only works for the first member. Keep the pointer in a variable, or receive it as a parameter.
+- **Tuple types written inline in a builtin**, as in `@sizeof(|int, byte|)`, are split at the comma. Name the type with `using` first.
+- **Registers:** `reg[reg, ...]` and assignments to `reg[...]` are currently rejected by the compiler.
+- **Comparisons inside a returned tuple** (`x, x > 2`) fail to build. Return `true` / `false` from an `if` instead.
+- **Floating point** isn't supported by the backend yet.
+- **Short global names** such as `c` or `i` can clash with local variables of the standard library.
 
-The condition is evaluated during compilation, and the compiler determines whether the implementation applies to the selected operating system and architecture. This makes it possible to keep target-specific implementations in the same source file without the resulting program containing every implementation.
+## License
 
-### Compile-time code selection
-
-Different implementations can be provided for different targets:
-
-```carla
-constexpr(runa: arch == x86_64)
-{
-    -- x86_64-specific implementation
-}
-```
-
-```carla
-constexpr(runa: arch == ARM)
-{
-    -- ARM-specific implementation
-}
-```
-
-These are compilation-time decisions, not runtime branching. The selected code is determined by the target environment and the compile-time definitions available to the project.
-
-### Project-defined compile-time definitions
-
-Carla uses Runa to provide project-level language definitions, which can be read or written during compilation. The project's `core/constexpr.lua` file is part of this environment: it lets projects define compile-time values and use them to influence compilation, while keeping project-specific configuration separate from the runtime state of the resulting program.
-
-## Norn: Precompiler Integration
-
-Norn is Carla's default precompiler.
-
-Certain compiler operations, including `@outside` and `@import`, depend on Norn being available at compile time. They are not ordinary runtime features: they require the precompiler to process the relevant source-level directives before code generation.
-
-### `@outside`
-
-The `@outside` directive is restricted to namespace-based imports. It operates on imported namespaces rather than arbitrary source files, keeping the operation tied to Carla's namespace-based import model.
-
-## Import System
-
-Carla provides two distinct import forms, which differ in how the imported code is incorporated into the current source file.
-
-### Namespace-based imports
-
-```carla
-const opa := @import("stdlib");
-```
-
-This form imports a namespace and binds it to a local name, through which the imported namespace is accessed.
-
-### Direct imports
-
-```carla
-..@import("stdlib");
-```
-
-This form behaves similarly to a C `#include`. Instead of introducing a namespace alias, the imported source is incorporated directly into the current compilation context.
-
-### Import guards
-
-By default, imports are protected by `pragma once`, except for namespace-based imports. This prevents the same source file from being processed repeatedly through recursive or duplicated imports.
-
-To change this, place the following directive on the first line of the imported file:
-
-```carla
-@pragma always
-```
-
-With `always`, the file is allowed to be imported repeatedly, which gives explicit control over import behavior when repeated inclusion is required.
-
-## Standard Library and Hardware Abstraction
-
-Carla's standard library is intentionally lightweight, closer to C than to languages with extensive built-in runtime ecosystems. It provides essential functionality without imposing a large runtime dependency on every Carla application, which matters for environments ranging from general-purpose systems to low-level and resource-constrained architectures.
-
-### Hardware Abstraction Layer (HAL)
-
-Carla intends to provide Hardware Abstraction Layer (HAL) implementations for the architectures considered primary within its ecosystem. The HAL is designed to provide a common interface for architecture-specific hardware capabilities, while preserving the ability to access target-specific functionality when necessary.
-
-Carla does not intend to maintain first-party HAL implementations for every possible architecture. For architectures outside the primary support scope, additional implementations will be available through community-maintained libraries.
-
-The standard library and HAL follow the same principle: **keep the core minimal, provide essential implementations, and let the ecosystem expand through independent libraries.**
-
-## Embedding and Integration
-
-Carla is intended to be embedded into a wide range of systems, from general-purpose applications to low-level and resource-constrained environments, without reducing the language to a limited scripting environment. Integration should be flexible enough to accommodate the requirements of the host system, instead of forcing every host to conform to a single rigid execution model.
-
-## The Carla Ecosystem
-
-Carla is built around a collection of components that work together to provide its development and compilation environment.
-
-| Component | Role in Carla |
-| --- | --- |
-| Carla | The programming language and its compilation model. |
-| Morgana | Machine-code generation and target-specific backend. Defines which architectures and OSs are supported. |
-| Runa | Lua-based compile-time runtime and project-level definitions. |
-| Eva | Declarative project and target configuration. |
-| Samar | Build orchestration, dependencies and external tool execution (via the `Sake` file). |
-| Norn | Precompiler integration and source-level directive processing. |
+See [LICENSE](./LICENSE).

@@ -2160,6 +2160,21 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self.sizeof();
         }
 
+        // `@typeinfo(T)`, `@note(T, 0, "id")`, ...: see `compiler::builtin`
+        if id.starts_with('@') {
+            if let Some(run) = crate::compiler::builtin::value(id) {
+                let Some(Block(Paren, body)) = self.it.next() else {
+                    return Err(format!("`{id}` needs its arguments between parentheses: `{id}(...)`"));
+                };
+                let args = crate::compiler::builtin::Args::new(id, body.as_slice())?;
+                return run(&args, self.syms).map_err(|e| format!("{id}: {e}"));
+            }
+
+            if crate::compiler::builtin::ty(id).is_some() {
+                return Err(format!("`{id}(...)` is a type, not a value (use it where a type goes)"));
+            }
+        }
+
         if let Some(owner) = self.extension_owner_of(id) {
             return self.extended_call(&owner, None, id, false);
         }
@@ -2668,4 +2683,81 @@ pub fn work(
         )),
         _ => Err("Expected ; or , after an expression, found a block `(...)`/`[...]`/`{...}`".into()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// API used by `compiler::builtin` (the `@typeinfo(..)`-like builtins). Everything a builtin
+// produces goes through here, so its values are plain `Expr`s this parser already understands.
+// ---------------------------------------------------------------------------------------------
+
+/// Parses `ctx` as one whole expression. Nothing is emitted: the value is only inspected.
+pub fn parse_expr_in(ctx: &[Context], syms: &mut Symbols) -> Result<Expr, String> {
+    let mut sub = ContextIterator::new(ctx, 0);
+    let value = Parser::new(syms, &mut sub).expr(0)?;
+
+    if sub.remaining() > 0 {
+        return Err("leftover tokens after the expression".into());
+    }
+
+    Ok(value)
+}
+
+/// `a, b, c` -> `[a, b, c]` (commas inside nested blocks don't split).
+pub fn split_args(body: &[Context]) -> Result<Vec<&[Context]>, String> {
+    split_commas(body)
+}
+
+/// (size, alignment) in bytes, the same rule `sizeof` uses.
+pub fn type_layout(t: &CarlaType) -> Result<(i128, i128), String> {
+    layout(t)
+}
+
+/// An `int` literal.
+pub fn int_value(v: i128, syms: &Symbols) -> Result<Expr, String> {
+    int_literal(v, syms)
+}
+
+/// A `bool` literal.
+pub fn bool_value(b: bool, syms: &Symbols) -> Result<Expr, String> {
+    Ok(Expr::Boolean(b, builtin(syms, DEFAULT_BOOL)?))
+}
+
+/// A `c_strz` literal, like `"text"`.
+pub fn cstr_value(s: impl Into<String>, syms: &Symbols) -> Result<Expr, String> {
+    Ok(Expr::String(s.into(), builtin(syms, DEFAULT_CSTRZ)?))
+}
+
+/// An anonymous tuple value `|T0, T1, ..| { v0, v1, .. }` made of `items`.
+pub fn tuple_value(items: Vec<Expr>) -> Expr {
+    let ty = tuple_of(items.iter().map(Expr::ty).collect());
+    Expr::Pack(items, ty)
+}
+
+/// `p -> index .*`: the field itself (an l-value), read through the pointer `ptr`.
+pub fn field_value(ptr: Expr, index: usize, syms: &Symbols) -> Result<Expr, String> {
+    make_deref(make_field_ptr(ptr, index as i128, syms)?)
+}
+
+/// A `ulong` literal.
+pub fn ulong_value(v: i128, syms: &Symbols) -> Result<Expr, String> {
+    Ok(Expr::Integer(v, builtin(syms, DEFAULT_COUNT)?))
+}
+
+/// The address of `value`, which is evaluated once: a temporary gets a slot that lasts until
+/// the end of the statement.
+pub fn address_value(value: Expr) -> Result<Expr, String> {
+    self_ref(value, true)
+}
+
+/// `ptr as generic_ptr`.
+pub fn generic_ptr_value(ptr: Expr, syms: &Symbols) -> Result<Expr, String> {
+    make_cast(ptr, builtin(syms, "generic_ptr")?)
+}
+
+/// `owner.name(args)`, for an extended function without `self` or overloads.
+/// `None` when it isn't declared.
+pub fn extension_call(owner: &str, name: &str, args: Vec<Expr>, syms: &Symbols) -> Option<Expr> {
+    let full = abi::extension_symbol(&builtin(syms, owner).ok()?, name);
+    let ret = symbol_ty(&full, syms.lookup(&full)?).ok()?;
+    Some(Expr::Call(full, args, ret))
 }

@@ -1,0 +1,48 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong solve = fn(ulong n) {
+    let size := 1048576 as ulong;
+    let following := alloc(size * 8) as ulong*;
+    let i := 0 as ulong;
+    while i < size {
+        following[i] = i;
+        i++;
+    }
+    let seed := 42 as ulong;
+    i = size - 1;
+    while i > 0 {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        let j := seed % i;
+        let t := following[i];
+        following[i] = following[j];
+        following[j] = t;
+        i -= 1;
+    }
+    let at := 0 as ulong;
+    let total := 0 as ulong;
+    let steps := 0 as ulong;
+    while steps < n {
+        at = following[at];
+        total += at;
+        steps++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

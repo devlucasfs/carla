@@ -1,0 +1,43 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong power = fn(ulong base, ulong exponent, ulong modulus) {
+    let result := 1 as ulong;
+    let b := base % modulus;
+    let e := exponent;
+    while e > 0 {
+        if .(e & 1) == 1 {
+            result = .(result * b) % modulus;
+        }
+        b = .(b * b) % modulus;
+        e = e >> 1;
+    }
+    result
+}
+
+ulong solve = fn(ulong n) {
+    let total := 0 as ulong;
+    let i := 1 as ulong;
+    while i <= n {
+        total += power(i, 1000001 as ulong, 1000003 as ulong);
+        i++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

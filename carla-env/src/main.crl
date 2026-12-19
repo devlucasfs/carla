@@ -1,18 +1,50 @@
 ..@import("basic");
+..@import("json");
 const io := @import("stdio");
+
+using Address = |
+    string `json:"rua"`,
+    uint16 `json:"numero"`
+|;
+
+using Person = |
+    int `id:"id" json:"user_id"`,
+    byte `id:"age" json:"idade"`,
+    c_strz `id:"name" json:"nome"`,
+    bool `json:"ativo"`,
+    Address `json:"endereco"`,
+    int `id:"secret" json:"-"`
+|;
+
+Person make = fn() {
+    7, 14 as byte, "Lucas \"dev\"", true,
+    Address { "Rua das Flores"::to_string(), 123 as uint16 }, 999
+}
+
+byte age_of = fn(Person* self) {
+    return @field(self, "id", "age");
+}
+
+extend Person {
+    heap_string to_json = fn(self) { return @json(self); }
+}
 
 @_start
 int main = fn() {
-    int vote = 14;
+    let p := make();
+    let info :=  @typeinfo(p);
+    @destruct(info);
 
-    let msg := { c_strz ->
-        switch vote {
-            case 22, 13: "lixo"
-            case let x where x == 14 : "excelente"
-            default: "bom"
-        }
-    };
+    io.println(name);
+    io.println(@note(Person, 1, "json"));
 
-    io.println(msg);
+    let json := p.to_json();
+    io.println(json);
+    json.deinit();
+
+    let nums := .[int32; 3] { 1, -2, 3 };
+    let list := @json(nums);
+    io.println(list);
+    list.deinit();
     0
 }

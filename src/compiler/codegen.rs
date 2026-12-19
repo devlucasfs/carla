@@ -823,7 +823,17 @@ impl Codegen {
                 (Node::Conditional(c), _) => {
                     let is_last = self.nodes.is_empty();
 
-                    if c.ty.is_some() && is_last && ret.is_some() {
+                    if is_last && self.value_to.is_some() {
+                        // value of a `let x := { T -> ... }` block (or of one
+                        // of its branches): store it in the destination instead
+                        // of returning it from the function. `c.ty` is NOT
+                        // required here: an `if` without `else` still has to
+                        // forward the destination to its branch, otherwise the
+                        // last expression of the branch is treated as the
+                        // function's return.
+                        let dest = self.value_to.clone();
+                        self.conditional(sym, &c, dest);
+                    } else if c.ty.is_some() && is_last && ret.is_some() {
                         let ret_t = ret.clone().unwrap();
                         let ty = c.ty.clone().unwrap();
 
@@ -844,12 +854,6 @@ impl Codegen {
                         if ret_t.to_morgana() != Void {
                             morgana::ret(self, &result);
                         }
-                    } else if c.ty.is_some()
-                        && is_last
-                        && self.value_to.is_some()
-                    {
-                        let dest = self.value_to.clone();
-                        self.conditional(sym, &c, dest);
                     } else {
                         self.conditional(sym, &c, None);
                     }

@@ -1,0 +1,38 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong place = fn(ulong full, ulong cols, ulong left, ulong right) {
+    if cols == full {
+        return 1 as ulong;
+    }
+    let count := 0 as ulong;
+    let free := full ^ .(full & .(cols | left | right));
+    while free != 0 {
+        let bit := free ^ .(free & .(free - 1));
+        free = free ^ bit;
+        count += place(full, cols | bit, .(.(left | bit) << 1) & full, .(right | bit) >> 1);
+    }
+    count
+}
+
+ulong solve = fn(ulong n) {
+    let full := .(.(1 as ulong) << n) - 1;
+    place(full, 0 as ulong, 0 as ulong, 0 as ulong)
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

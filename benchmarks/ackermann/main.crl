@@ -1,0 +1,33 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong ackermann = fn(ulong m, ulong x) {
+    if m == 0 {
+        return x + 1;
+    }
+    if x == 0 {
+        return ackermann(m - 1, 1 as ulong);
+    }
+    ackermann(m - 1, ackermann(m, x - 1))
+}
+
+ulong solve = fn(ulong n) {
+    ackermann(3 as ulong, n)
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

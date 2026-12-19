@@ -1,0 +1,37 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong solve = fn(ulong n) {
+    let composite := alloc(n + 1);
+    let count := 0 as ulong;
+    let i := 2 as ulong;
+    while i <= n {
+        if composite[i] == 0 {
+            count++;
+            let j := i * i;
+            while j <= n {
+                composite[j] = 1;
+                j += i;
+            }
+        }
+        i++;
+    }
+    count
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

@@ -1,0 +1,30 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong takeuchi = fn(ulong x, ulong y, ulong z) {
+    if y >= x {
+        return z;
+    }
+    takeuchi(takeuchi(x - 1, y, z), takeuchi(y - 1, z, x), takeuchi(z - 1, x, y))
+}
+
+ulong solve = fn(ulong n) {
+    takeuchi(n * 3 + 50, n * 2 + 50, n + 50)
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

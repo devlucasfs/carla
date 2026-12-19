@@ -1,0 +1,40 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong is_prime = fn(ulong x) {
+    let d := 3 as ulong;
+    while d * d <= x {
+        if x % d == 0 {
+            return 0 as ulong;
+        }
+        d += 2;
+    }
+    1 as ulong
+}
+
+ulong solve = fn(ulong n) {
+    let count := 1 as ulong;
+    let i := 3 as ulong;
+    while i <= n {
+        count += is_prime(i);
+        i += 2;
+    }
+    count
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

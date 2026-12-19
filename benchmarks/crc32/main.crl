@@ -1,0 +1,64 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong checksum = fn(ulong* table, ubyte* data, ulong size, ulong seed) {
+    let crc := seed;
+    let i := 0 as ulong;
+    while i < size {
+        crc = table[.(crc ^ .(data[i] as ulong)) & 255] ^ .(crc >> 8);
+        i++;
+    }
+    crc
+}
+
+ulong solve = fn(ulong n) {
+    let table := alloc(256 * 8) as ulong*;
+    let i := 0 as ulong;
+    while i < 256 {
+        let value := i;
+        let bit := 0 as ulong;
+        while bit < 8 {
+            if .(value & 1) == 1 {
+                value = .(value >> 1) ^ 3988292384;
+            } else {
+                value = value >> 1;
+            }
+            bit++;
+        }
+        table[i] = value;
+        i++;
+    }
+    let size := 1048576 as ulong;
+    let data := alloc(size) as ubyte*;
+    let seed := 42 as ulong;
+    i = 0 as ulong;
+    while i < size {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        data[i] = .(.(seed >> 16) & 255) as ubyte;
+        i++;
+    }
+    let crc := 4294967295 as ulong;
+    let rounds := 0 as ulong;
+    while rounds < n {
+        crc = checksum(table, data, size, crc);
+        rounds++;
+    }
+    crc
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

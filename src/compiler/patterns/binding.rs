@@ -67,6 +67,17 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         }
     }
 
+    build(syms, scoped, names, value)
+}
+
+/// Builds the binding `let/var names... := value` (`scoped` is `let`), declaring the names.
+/// Used by `work` and by `@destruct`, which picks the names by itself.
+pub fn build(
+    syms: &mut Symbols,
+    scoped: bool,
+    names: Vec<Option<String>>,
+    value: Compiled,
+) -> Result<Binding, String> {
     let ty = value.expr().ty();
     let types = if names.len() == 1 {
         if ty.base.is_none() && ty.tuple.is_empty() && ty.levels == 0 {

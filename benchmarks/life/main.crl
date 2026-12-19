@@ -1,0 +1,63 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+void step = fn(ubyte* now, ubyte* after, ulong side) {
+    let y := 1 as ulong;
+    while y < side - 1 {
+        let x := 1 as ulong;
+        while x < side - 1 {
+            let at := y * side + x;
+            let around := .(now[at - side - 1] as ulong) + .(now[at - side] as ulong) + .(now[at - side + 1] as ulong) + .(now[at - 1] as ulong) + .(now[at + 1] as ulong) + .(now[at + side - 1] as ulong) + .(now[at + side] as ulong) + .(now[at + side + 1] as ulong);
+            if around == 3 || .(around == 2 && .(now[at] as ulong) == 1) {
+                after[at] = 1 as ubyte;
+            } else {
+                after[at] = 0 as ubyte;
+            }
+            x++;
+        }
+        y++;
+    }
+}
+
+ulong solve = fn(ulong n) {
+    let side := 512 as ulong;
+    let a := alloc(side * side) as ubyte*;
+    let b := alloc(side * side) as ubyte*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < side * side {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        a[i] = .(.(seed >> 16) & 1) as ubyte;
+        i++;
+    }
+    let generation := 0 as ulong;
+    while generation < n {
+        step(a, b, side);
+        step(b, a, side);
+        generation++;
+    }
+    let alive := 0 as ulong;
+    i = 0 as ulong;
+    while i < side * side {
+        alive += .(a[i] as ulong);
+        i++;
+    }
+    alive
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}
