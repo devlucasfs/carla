@@ -4,8 +4,9 @@ use colorize::AnsiColor;
 
 use crate::{
     compiler::{
-        iterator::ContextIterator, node::Node, scanner::{
-            Keywords::{Break, Concept, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{Identifier, Keyword}, file_path,
+        iterator::ContextIterator, nesting::Context::Common, node::Node, scanner::{
+            BinOP::IterConcat,
+            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -14,9 +15,11 @@ pub mod assign;
 pub mod constexpr;
 pub mod concept;
 pub mod conditional;
+pub mod constant;
 pub mod binding;
 pub mod for_loop;
 pub mod while_loop;
+pub mod import;
 pub mod incdec;
 pub mod body;
 pub mod declaration;
@@ -179,7 +182,60 @@ pub fn handler(
     syms: &mut Symbols,
     token: &Token,
 ) -> Option<Node> {
+    let caller = syms.modules.enter(token.file);
+    let node = statement(iterator, syms, token);
+    syms.modules.leave(caller);
+    node
+}
+
+/// The statements about files: `const`, `@import` and the `our` before them.
+fn module_statement(
+    iterator: &mut ContextIterator<'_>,
+    syms: &mut Symbols,
+    token: &Token,
+) -> Option<Result<Node, String>> {
+    let our = matches!(&token.kind, Identifier(id) if id == "our")
+        && matches!(
+            iterator.peek(),
+            Some(Common(t)) if matches!(t.kind, Keyword(Const) | BinaryOperator(IterConcat))
+        );
+    let kind = match (our, iterator.peek()) {
+        (true, Some(Common(t))) => {
+            iterator.next();
+            &t.kind
+        }
+        _ => &token.kind,
+    };
+
+    match kind {
+        Keyword(Const) => Some(constant::work(syms, iterator, our)),
+        BinaryOperator(IterConcat) => Some(import::inline(syms, iterator, our)),
+        Identifier(id) => match id.as_str() {
+            "@_start" => Some(import::start(syms)),
+            "@import" => Some(Err("use `..@import(\"lib\");` or `const name := @import(\"lib\");`".into())),
+            "@outside" => Some(Err("an `@outside` goes at the top level of a file".into())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn statement(
+    iterator: &mut ContextIterator<'_>,
+    syms: &mut Symbols,
+    token: &Token,
+) -> Option<Node> {
     let mut errors = vec![];
+
+    if let Some(result) = module_statement(iterator, syms, token) {
+        match result {
+            Ok(node) => return Some(node),
+            Err(e) => {
+                errors.push(("Module parser", e));
+                CompilerOutputs::fatal(render_syntax_error(file_path(token.file), token, &errors));
+            }
+        }
+    }
 
     // `@destruct(p);` and the other statement builtins (see `compiler::builtin`)
     if let Identifier(id) = &token.kind {

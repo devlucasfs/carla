@@ -7,12 +7,12 @@ use crate::{
             STMTReturn, STMTReturnTuple, Unfoldable,
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
-                BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
+                self, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
             }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::LambdaRunner, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
-        }, visitor,
+        }, visitor, wide,
     }, morgana::{
         self, MorganaContext, MorganaExpr, MorganaGenerator,
         MorganaType::{self, Void},
@@ -27,6 +27,8 @@ pub struct Codegen {
     pub loops: Vec<(String, String)>,
     pub value_to: Option<String>,
     pub ret: Option<CarlaType>,
+    /// Type of the variables that a block or a branch can give a value to (see `value_to`).
+    pub dests: HashMap<String, CarlaType>,
 
     // Variáveis que representam localizações de registradores ou endereços de I/O.
     pub registers: HashMap<String, (Loc, Option<Slice>)>,
@@ -70,8 +72,23 @@ fn is_signed(t: &MorganaType) -> bool {
     !matches!(t, MorganaType::UInteger(_) | MorganaType::Ptr)
 }
 
+/// `++` / `--` of a value of type `ty`.
+fn ir_step(dst: &str, increment: bool, carla: &CarlaType, value: &str) -> String {
+    let ty = &carla.to_morgana();
+    let one = match ty {
+        MorganaType::Float(bits @ 65..) => {
+            let function = expressions::wide_symbol(carla, if increment { "add" } else { "sub" });
+            return format!("{dst} = call {function}({value}, {})", wide::from_f64(1.0, *bits));
+        }
+        MorganaType::Float(bits) => morgana::float_bits(1.0, *bits).to_string(),
+        _ => "1".to_string(),
+    };
+    morgana::ir_operation(dst, if increment { "add" } else { "sub" }, ty, value, &one)
+}
+
 fn is_literal(v: &str) -> bool {
-    v.parse::<i128>().is_ok()
+    let digits = v.strip_prefix('-').unwrap_or(v);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn ir_declare(name: &str, ty: &MorganaType, value: &str) -> String {
@@ -164,8 +181,13 @@ impl<'a> MorganaExpr<'a> {
                 let mut parts = vec![];
 
                 for a in args {
-                    let (v, _) = self.value(a)?;
-                    parts.push(v);
+                    let (v, ty) = self.value(a)?;
+                    // nothing else says that the bits are a float, or that the integer is so wide
+                    let named = matches!(
+                        ty.to_morgana(),
+                        MorganaType::Float(_) | MorganaType::Integer(65..) | MorganaType::UInteger(65..)
+                    );
+                    parts.push(if named { self.as_name(&v, &ty) } else { v });
                 }
 
                 let t = self.fresh();
@@ -281,10 +303,14 @@ impl<'a> MorganaExpr<'a> {
 
                 let t = self.fresh();
 
-                self.line(morgana::ir_binary(
+                self.line(morgana::ir_operation(
                     &t,
-                    binop_name(*op),
-                    is_signed(&tx.to_morgana()),
+                    // a `>>` keeps the sign, as the one of two literals does
+                    match (op, &tx.to_morgana()) {
+                        (BinOp::Shr, MorganaType::Integer(_)) => "sar",
+                        _ => binop_name(*op),
+                    },
+                    &tx.to_morgana(),
                     &x,
                     &y,
                 ));
@@ -368,17 +394,39 @@ impl<'a> MorganaExpr<'a> {
                 let x = self.as_name(&v, &ty);
                 let irty = s.ty.to_morgana();
 
+                // only the sign changes
+                if let MorganaType::Float(bits @ 65..) = &irty {
+                    let t = self.fresh();
+                    self.line(format!("{t} = xor {x}, {}", wide::sign_bit(*bits)));
+                    self.vals.insert(s.id, (t, s.ty.clone()));
+                    return Ok(());
+                }
+
+                // -0.0 - x, and not 0.0 - x: the second one turns 0.0 into 0.0, not into -0.0
+                if let MorganaType::Float(bits) = &irty {
+                    let zero = morgana::float_bits(-0.0, *bits).to_string();
+                    let t = self.fresh();
+                    self.line(morgana::ir_operation(&t, "sub", &irty, &zero, &x));
+                    self.vals.insert(s.id, (t, s.ty.clone()));
+                    return Ok(());
+                }
+
                 let (name, lhs, rhs) = match op {
                     UnOp::Neg => {
                         let zero = self.as_name("0", &s.ty);
                         (binop_name(BinOp::Sub), zero, x)
                     }
                     UnOp::Not => {
-                        let mask = if s.ty.to_string() == "bool" {
-                            "1".to_string()
-                        } else {
+                        // `!` of a bool is "is it zero?": one that came from a cast can be any number
+                        if s.ty.to_string() == "bool" {
+                            let t = self.fresh();
+                            self.line(morgana::ir_operation(&t, "eq", &irty, &x, "0"));
+                            self.vals.insert(s.id, (t, s.ty.clone()));
+                            return Ok(());
+                        }
+                        let mask = {
                             match &irty {
-                                MorganaType::UInteger(bits) => {
+                                MorganaType::UInteger(bits) if *bits <= 64 => {
                                     // 0 = tamanho de palavra (64)
                                     let bits = if *bits == 0 { 64 } else { *bits as u32 };
                                     (u128::MAX >> (128 - bits)).to_string()
@@ -414,8 +462,18 @@ impl<'a> MorganaExpr<'a> {
             Operand::Const(e) => Ok(match e {
                 Expr::Integer(i, ty) => (i.to_string(), ty.clone()),
 
+                Expr::Big(v, ty) | Expr::WideFloat(v, ty) => (v.to_string(), ty.clone()),
+
+                Expr::Float(v, _, ty) => match ty.to_morgana() {
+                    MorganaType::Float(bits) => {
+                        (morgana::float_bits(*v, bits).to_string(), ty.clone())
+                    }
+                    _ => return Err(format!("`{}` isn't a float type", ty.to_string())),
+                },
+
                 Expr::Boolean(b, ty) => (
-                    (if *b { "255" } else { "0" }).into(),
+                    // 1, like the result of a comparison
+                    (if *b { "1" } else { "0" }).into(),
                     ty.clone(),
                 ),
 
@@ -668,7 +726,11 @@ impl Codegen {
                     // `reg[...]`, é só um alias e não conta como leitura.
                     morg.allow_bind = true;
 
-                    let (result, ty) = morg.to_morgana(&expr.clone());
+                    let expr = match &decl._type {
+                        Some(want) => expressions::adapt_float(expr, want),
+                        None => expr.clone(),
+                    };
+                    let (result, ty) = morg.to_morgana(&expr);
 
                     // Solta o empréstimo de `sym` antes de mexer nele abaixo.
                     let mut out = std::mem::take(&mut morg.out);
@@ -731,6 +793,17 @@ impl Codegen {
                 }
 
                 (Expression(expr, is_eof), _) => {
+                    // the type this value is expected to have, if it is the last of a block
+                    let want = match &self.value_to {
+                        Some(dest) => self.dests.get(dest).cloned(),
+                        None => ret.clone(),
+                    };
+                    let want = want.filter(|_| is_eof);
+                    let expr = match &want {
+                        Some(want) => expressions::adapt_float(&expr, want),
+                        None => expr,
+                    };
+
                     let mut morg =
                         MorganaExpr::new(MorganaContext::Declaration, sym);
 
@@ -757,6 +830,9 @@ impl Codegen {
                         }
                     } else if is_eof {
                         if let Some(dest) = self.value_to.clone() {
+                            if let Some(want) = &want {
+                                require(expressions::same_float(&ty, want));
+                            }
                             self.emit(morgana::ir_store(&dest, &result));
                             make_defers(self, sym, &mut defers);
                         }
@@ -897,6 +973,10 @@ impl Codegen {
                 (Node::Assign(a), _) => self.assign(sym, &a),
 
                 (STMTReturn(expr), _) => {
+                    let expr = match &ret {
+                        Some(want) => expressions::adapt_float(&expr, want),
+                        None => expr,
+                    };
                     let mut morg =
                         MorganaExpr::new(MorganaContext::Declaration, sym);
 
@@ -950,11 +1030,16 @@ impl Codegen {
                     }
 
                     let mut names = Vec::with_capacity(exprs.len());
+                    let items = ret_t.tuple_items().unwrap_or_default();
 
                     for (i, (expr, want)) in
                         exprs.iter().zip(expected).enumerate()
                     {
-                        let (value, ty) = self.eval(sym, expr);
+                        let expr = match items.get(i) {
+                            Some(item) => expressions::adapt_float(expr, item),
+                            None => expr.clone(),
+                        };
+                        let (value, ty) = self.eval(sym, &expr);
 
                         if ty.to_morgana() != *want {
                             CompilerOutputs::fatal(format!(
@@ -1119,6 +1204,7 @@ impl Codegen {
             );
         } else {
             self.emit(morgana::ir_alloc(name, &irty));
+            self.dests.insert(name.to_string(), ty.clone());
         }
     }
 
@@ -1163,6 +1249,7 @@ impl Codegen {
         cg.loops = self.loops.clone();
         cg.value_to = value_to;
         cg.ret = self.ret.clone();
+        cg.dests = self.dests.clone();
         cg.registers = self.registers.clone();
 
         if scoped {
@@ -1191,6 +1278,7 @@ impl Codegen {
         cg.loops = self.loops.clone();
         cg.loops.push((cont, brk));
         cg.ret = self.ret.clone();
+        cg.dests = self.dests.clone();
         cg.registers = self.registers.clone();
 
         sym.push_scope();
@@ -1398,10 +1486,25 @@ impl Codegen {
             } else {
                 let pat_match = fresh_name("L");
                 for pat in &case.patterns {
-                    let (pval, pty) = self.eval(sym, pat);
+                    let pat = expressions::adapt_float(pat, &subj_ty);
+                    let (pval, pty) = self.eval(sym, &pat);
+                    require(expressions::same_float(&pty, &subj_ty));
                     let pname = self.as_name(&pval, &pty);
                     let cmp = fresh_name("t");
-                    self.emit(format!("{cmp} = eq {subj_name}, {pname}"));
+                    if expressions::is_wide_float(&subj_ty) {
+                        let order = fresh_name("t");
+                        let function = expressions::wide_symbol(&subj_ty, "order");
+                        self.emit(format!("{order} = call {function}({subj_name}, {pname})"));
+                        self.emit(format!("{cmp} = eq {order}, 2"));
+                    } else {
+                        self.emit(morgana::ir_operation(
+                            &cmp,
+                            "eq",
+                            &subj_ty.to_morgana(),
+                            &subj_name,
+                            &pname,
+                        ));
+                    }
                     self.emit(morgana::ir_jnz(&cmp, &pat_match));
                 }
                 self.emit(morgana::ir_jmp(&next_case));
@@ -1708,7 +1811,6 @@ impl Codegen {
     }
 
     fn incdec(&mut self, s: &IncDec) {
-        let signed = is_signed(&s.ty.to_morgana());
         let (cur, next) = (fresh_name("t"), fresh_name("t"));
 
         let location = self.registers.get(&s.name).cloned();
@@ -1731,13 +1833,7 @@ impl Codegen {
             }
         }
 
-        self.emit(morgana::ir_binary(
-            &next,
-            if s.increment { "add" } else { "sub" },
-            signed,
-            &cur,
-            "1",
-        ));
+        self.emit(ir_step(&next, s.increment, &s.ty, &cur));
 
         match location {
             Some((reg, Some(slice))) => {

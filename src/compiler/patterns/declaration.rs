@@ -78,7 +78,8 @@ fn declare_function(
     exported: bool,
     at: String,
 ) -> Result<String, String> {
-    let base = abi::sym_name_by_abi(syms, name);
+    // a name that came from another namespace (an alias) gets the overload in the original
+    let base = syms.real_name(&abi::sym_name_by_abi(syms, name));
 
     let key = abi::signature_key(&sig);
     let stale: Vec<Overload> = syms
@@ -151,8 +152,10 @@ pub fn work(
     let ty = if token.kind == Keyword(Let) {
         None
     } else {
-        let Ok(InternalType(ty)) = types::work(token, syms, iterator) else {
-            return Err("Every declaration starts with a type.".into());
+        let ty = match types::work(token, syms, iterator) {
+            Ok(InternalType(ty)) => ty,
+            Ok(_) => return Err("Every declaration starts with a type.".into()),
+            Err(e) => return Err(format!("Every declaration starts with a type. ({e})")),
         };
 
         Some(ty)

@@ -354,6 +354,10 @@ pub fn validate(raw: &Raw) -> Result<(Loc, Option<Slice>), String> {
 }
 
 pub fn int_type(syms: &Symbols, bits: u32, signed: bool) -> Result<CarlaType, String> {
+    if bits > 64 {
+        return Err(format!("a register can't be read as an integer of {bits} bits"));
+    }
+
     let want = if signed {
         MorganaType::Integer(bits as _)
     } else {

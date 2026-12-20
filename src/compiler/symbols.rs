@@ -6,10 +6,13 @@ use std::{
 use crate::{
     compiler::{
         abi,
+        modules::Modules,
         patterns::{
+            expressions::Expr,
             lambda::Arg,
             types::{CarlaType, Variadic},
         },
+        scanner::FileId,
     },
     morgana::MorganaType,
     utils::compiler_outputs::CompilerOutputs,
@@ -24,6 +27,8 @@ pub enum Symbol {
     Variable(Option<Box<CarlaType>>, bool, bool),
     ExternFunction(Box<CarlaType>, Vec<Arg>),
     UnfoldFunction(Box<CarlaType>, Vec<Arg>),
+    /// A `const`: its value, the file that has it and if other files can see it (`our`).
+    Const(Box<Expr>, FileId, bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -91,6 +96,7 @@ pub struct Symbols {
     concept_fns: HashMap<String, ConceptFn>,
     last_declared_fn: Option<String>,
     concept_instantiations: Vec<(String, Vec<(String, CarlaType)>)>,
+    pub modules: Modules,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -246,6 +252,8 @@ impl Symbols {
                 self.namespace_aliases.get(&path).map(|a| a.real.clone())
             }
         })
+        // `const io := @import(...)`, which is only of this file
+        .or_else(|| self.modules.space(name).cloned())
     }
 
     /// Walks `rest` starting at the real namespace `cur`; each step can be a
@@ -317,6 +325,44 @@ impl Symbols {
         self.namespace_aliases
             .insert(path, NamespaceAlias { depth, real });
         Ok(())
+    }
+
+    /// The names declared in the namespace where we are (not the ones of the namespaces inside
+    /// it) since the innermost scope had `since` of them.
+    pub fn declared_since(&self, since: usize) -> Vec<String> {
+        let prefix = self.declared_name("");
+        let scope = self.stack.last().map_or(&[][..], Vec::as_slice);
+        let new = scope.get(since..).unwrap_or_default();
+        new.iter().filter_map(|(name, _)| name.strip_prefix(&prefix)).map(Into::into).collect()
+    }
+
+    /// How many names the innermost scope has.
+    pub fn declared(&self) -> usize {
+        self.stack.last().map_or(0, Vec::len)
+    }
+
+    /// The namespaces and the aliases of namespaces that are directly inside the one where we are,
+    /// with their real paths.
+    pub fn inner_namespaces(&self) -> Vec<(String, Vec<String>)> {
+        let here = &self.namespacing;
+        let inside = |path: &Vec<String>| path.len() == here.len() + 1 && path.starts_with(here);
+        let real = self.namespaces.iter().filter(|p| inside(p)).map(|p| (p, p));
+        let aliased = self.namespace_aliases.iter().map(|(p, a)| (p, &a.real));
+        real.chain(aliased.filter(|(p, _)| inside(p)))
+            .map(|(p, real)| (p[here.len()].clone(), real.clone()))
+            .collect()
+    }
+
+    /// Makes `name`, declared in the namespace `path`, also a name of the one where we are.
+    pub fn bring(&mut self, path: &[String], name: &str) -> Result<(), String> {
+        let target = abi::namespace_symbol(path, name);
+        if let Some(Symbol::Const(_, _, our)) = self.lookup(&target) {
+            // at the top only its file and who imports it know a constant (see `Modules`)
+            if !our || self.namespacing.is_empty() {
+                return Ok(());
+            }
+        }
+        self.alias(&self.declared_name(name), &target)
     }
 
     // ------------------------------------------------------------ symbols + aliases
@@ -443,6 +489,48 @@ impl Symbols {
             .rev()
             .find(|(_, scope)| scope.iter().any(|(name, _)| name == id))
             .map(|(depth, _)| depth)
+    }
+
+    /// How many scopes are open.
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// `true` if `name` was declared inside the function we are in.
+    pub fn is_local_name(&self, name: &str) -> bool {
+        // the index of the scope of the top level is one less than how many are open in it
+        self.depth_of(name).is_some_and(|d| d + 1 > self.depth_of_top())
+    }
+
+    /// Puts a `const` in the table, as a name of the namespace `path` (none inside a function).
+    pub fn push_constant(
+        &mut self,
+        path: &[String],
+        name: &str,
+        value: Expr,
+        our: bool,
+    ) -> Result<(), String> {
+        let file = self.modules.file();
+        let local = self.is_local();
+        if path.is_empty() && !local {
+            return Ok(()); // only its file knows it (see `Modules`)
+        }
+
+        let key = if local { name.to_string() } else { abi::namespace_symbol(path, name) };
+        let scope = self.stack.last().map_or(&[][..], Vec::as_slice);
+        match scope.iter().find(|(n, _)| *n == key) {
+            None => {}
+            // two files of the same namespace can have private ones with the same name
+            Some((_, Symbol::Const(_, other, shown))) if *other != file => {
+                if *shown || !our {
+                    return Ok(());
+                }
+                self.erase(&key);
+            }
+            Some(_) => return Err(format!("`{name}` is already known")),
+        }
+        self.push(key, Symbol::Const(Box::new(value), file, our));
+        Ok(())
     }
 
     pub fn temporary<T>(

@@ -11,7 +11,7 @@ use crate::{
             Comma, CompoundAssign, Dec, Dot, DoubleColon, Float, Hexa, Identifier, Inc, Integer,
             Keyword, MathOperator, Nil, Octal, Open, Or, RunaString, Semi, Sign, Walrus, Wild,
         },
-    }, utils::compiler_outputs::CompilerOutputs,
+    }, compiler::wide::Big, utils::compiler_outputs::CompilerOutputs,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +115,10 @@ pub enum TokenKind {
     Note(String),
     Integer(i128),
     Octal(i128),
-    Float(f64),
+    /// An integer that doesn't fit in the others.
+    Big(Big),
+    /// The value, and how it was written: a wide float has more digits than a `f64`.
+    Float(f64, String),
     Close(PBB),
     Hexa(i128),
     BinaryLiteral(i128, u32),
@@ -149,6 +152,10 @@ pub struct Token {
 }
 
 static FILES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// The forward references that Norn adds to a file are in a file of their own, with this after the
+/// name of the real one.
+pub const FORWARDS: &str = " (forward references)";
 
 pub fn intern_file(path: &str) -> FileId {
     let mut files = FILES.lock().unwrap();
@@ -248,7 +255,10 @@ impl Scanner {
             line: self.line,
             line_start: self.line_start,
         });
-        self.cur_file = intern_file(&path);
+        self.cur_file = match path.as_str() {
+            "unfolds" => intern_file(&format!("{}{FORWARDS}", file_path(self.cur_file))),
+            _ => intern_file(&path),
+        };
         self.line = 1;
         self.line_start = content_start;
     }
@@ -272,10 +282,6 @@ impl Scanner {
             .filter(|b| (**b & 0xC0) != 0x80)
             .count() as isize
             + 1
-    }
-
-    fn reduce_line(&mut self) {
-        self.line -= 1;
     }
 
     fn newline(&mut self, idx: usize) {
@@ -302,6 +308,34 @@ impl Scanner {
             col,
             msg
         ));
+    }
+
+    fn push_integer(&mut self, digits: &str, radix: u32, kind: fn(i128) -> TokenKind) {
+        let token = match i128::from_str_radix(digits, radix) {
+            Ok(v) => kind(v),
+            Err(_) => TokenKind::Big(Big::parse(digits, radix).unwrap_or_default()),
+        };
+        self.push(token);
+    }
+
+    /// The `e-3` of `1.5e-3`, if there is one at `i`. Returns how many bytes it has.
+    fn exponent(&self, i: usize, number: &mut String) -> usize {
+        let rest = &self.bytes[i..];
+        let sign = matches!(rest.get(1), Some(b'+' | b'-')) as usize;
+        let digits = rest.iter().skip(1 + sign).take_while(|b| b.is_ascii_digit()).count();
+
+        if !matches!(rest.first(), Some(b'e' | b'E')) || digits == 0 {
+            return 0;
+        }
+        // `1e5x` is a name glued to a number, not an exponent
+        let len = 1 + sign + digits;
+        if matches!(rest.get(len), Some(b) if b.is_ascii_alphabetic() || *b == b'_') {
+            return 0;
+        }
+
+        number.push('e');
+        number.extend(rest[1..len].iter().map(|b| char::from(*b)));
+        len
     }
 
     pub fn read(&mut self) {
@@ -332,11 +366,12 @@ impl Scanner {
                     number.push(char::from(self.bytes[i]));
                     i += 1;
                 }
+                i += self.exponent(i, &mut number);
 
-                if number.contains('.') {
-                    self.push(Float(number.parse::<f64>().unwrap()));
+                if number.contains(['.', 'e']) {
+                    self.push(Float(number.parse::<f64>().unwrap(), number));
                 } else {
-                    self.push(Integer(number.parse::<i128>().unwrap()));
+                    self.push_integer(&number, 10, Integer);
                 }
 
                 continue;
@@ -365,12 +400,13 @@ impl Scanner {
                 b'.' if second.is_ascii_digit() => {
                     i += 1;
                     let mut number = String::from("0.");
-                    while self.bytes[i].is_ascii_digit() {
+                    while i < self.bytes.len() && self.bytes[i].is_ascii_digit() {
                         number.push(char::from(self.bytes[i]));
                         i += 1;
                     }
+                    i += self.exponent(i, &mut number);
 
-                    self.push(Float(number.parse::<f64>().unwrap()));
+                    self.push(Float(number.parse::<f64>().unwrap(), number));
                     continue;
                 }
 
@@ -382,7 +418,7 @@ impl Scanner {
                         i += 1;
                     }
 
-                    self.push(Integer(number.parse::<i128>().unwrap()));
+                    self.push_integer(&number, 10, Integer);
                     continue;
                 }
 
@@ -510,7 +546,7 @@ impl Scanner {
                     }
 
                     i -= 1;
-                    self.push(Hexa(i128::from_str_radix(&number, 16).unwrap()));
+                    self.push_integer(&number, 16, Hexa);
                 }
 
                 b'0' if binary_prefix => {
@@ -543,7 +579,7 @@ impl Scanner {
                         i += 1;
                     }
                     i -= 1;
-                    self.push(Octal(i128::from_str_radix(&number, 8).unwrap()));
+                    self.push_integer(&number, 8, Octal);
                 }
 
                 b'"' => {
@@ -751,36 +787,21 @@ impl Scanner {
                         self.pop_file(self.tok_start);
                         continue;
                     }
-                    "@dec" => {
-                        while i < self.bytes.len() && matches!(self.bytes[i], b' ' | b'\t') {
+                    // Norn: the code before this has more (or less) lines than the source
+                    "@addlines" => {
+                        while matches!(self.bytes.get(i), Some(b' ' | b'\t')) {
                             i += 1;
                         }
-
                         let start = i;
-                        while i < self.bytes.len()
-                            && (self.bytes[i].is_ascii_alphanumeric() || self.bytes[i] == b'_')
-                        {
+                        while matches!(self.bytes.get(i), Some(b'-' | b'0'..=b'9')) {
                             i += 1;
                         }
-
-                        if &self.bytes[start..i] != b"line" {
-                            self.fatal_at(
-                                self.tok_start,
-                                "Expected `line` after @dec (e.g. `@dec line`)",
-                            );
+                        let count = String::from_utf8_lossy(&self.bytes[start..i]).into_owned();
+                        let Ok(count) = count.parse::<isize>() else {
+                            self.fatal_at(self.tok_start, "Expected a number after @addlines");
                             unreachable!();
-                        }
-
-                        if self.bytes.get(i) == Some(&b'\r') && self.bytes.get(i + 1) == Some(&b'\n') {
-                            i += 1;
-                        }
-
-                        if self.bytes.get(i) == Some(&b'\n') {
-                            i += 1;
-                        }
-
-                        self.line_start = i;
-                        self.reduce_line();
+                        };
+                        self.line += count;
                         continue;
                     }
                     "runa" if self.bytes.get(i) == Some(&b':') => {

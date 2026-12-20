@@ -10,6 +10,7 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=morgana");
     println!("cargo:rustc-link-lib=dylib=runa");
     println!("cargo:rustc-link-lib=dylib=eva");
+    println!("cargo:rustc-link-lib=dylib=norn");
 
     cc::Build::new()
         .file("csrc/runa_manager.c")

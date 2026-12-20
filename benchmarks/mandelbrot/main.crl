@@ -1,0 +1,52 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong escape = fn(float64 cx, float64 cy) {
+    let x := 0.0;
+    let y := 0.0;
+    let count := 0 as ulong;
+    while count < 200 {
+        let xx := x * x;
+        let yy := y * y;
+        if xx + yy > 4.0 {
+            return count;
+        }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+        count++;
+    }
+    count
+}
+
+ulong solve = fn(ulong n) {
+    let size := n as float64;
+    let total := 0 as ulong;
+    let row := 0 as ulong;
+    while row < n {
+        let cy := .(row as float64) * 2.0 / size - 1.0;
+        let col := 0 as ulong;
+        while col < n {
+            total += escape(.(col as float64) * 3.0 / size - 2.0, cy);
+            col++;
+        }
+        row++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

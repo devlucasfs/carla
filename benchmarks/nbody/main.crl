@@ -1,0 +1,135 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+float64 root = fn(float64 x) {
+    let r := x;
+    if x < 1.0 {
+        r = 1.0;
+    }
+    while true {
+        let next := 0.5 * .(r + x / r);
+        if next >= r {
+            break;
+        }
+        r = next;
+    }
+    r
+}
+
+void fill = fn(float64* b) {
+    b[0] = 0.0;
+    b[1] = 0.0;
+    b[2] = 0.0;
+    b[3] = 0.0;
+    b[4] = 0.0;
+    b[5] = 0.0;
+    b[6] = 39.47841760435743;
+    b[7] = 4.841431442464721;
+    b[8] = -1.1603200440274284;
+    b[9] = -0.10362204447112311;
+    b[10] = 0.606326392995832;
+    b[11] = 2.81198684491626;
+    b[12] = -0.02521836165988763;
+    b[13] = 0.03769367487038949;
+    b[14] = 8.34336671824458;
+    b[15] = 4.124798564124305;
+    b[16] = -0.403523417114321;
+    b[17] = -1.0107743461787924;
+    b[18] = 1.8256623712304119;
+    b[19] = 0.008415761376584154;
+    b[20] = 0.011286326131968767;
+    b[21] = 12.894369562139131;
+    b[22] = -15.111151401698631;
+    b[23] = -0.22330757889265573;
+    b[24] = 1.0827910064415354;
+    b[25] = 0.8687130181696082;
+    b[26] = -0.010832637401363636;
+    b[27] = 0.0017237240570597112;
+    b[28] = 15.379697114850917;
+    b[29] = -25.919314609987964;
+    b[30] = 0.17925877295037118;
+    b[31] = 0.979090732243898;
+    b[32] = 0.5946989986476761;
+    b[33] = -0.034755955504078104;
+    b[34] = 0.0020336868699246304;
+}
+
+void advance = fn(float64* b, float64 dt) {
+    let i := 0 as ulong;
+    while i < 35 {
+        let j := i + 7;
+        while j < 35 {
+            let dx := b[i] - b[j];
+            let dy := b[i + 1] - b[j + 1];
+            let dz := b[i + 2] - b[j + 2];
+            let dd := dx * dx + dy * dy + dz * dz;
+            let mag := dt / .(dd * root(dd));
+            let mi := b[i + 6] * mag;
+            let mj := b[j + 6] * mag;
+            b[i + 3] = b[i + 3] - dx * mj;
+            b[i + 4] = b[i + 4] - dy * mj;
+            b[i + 5] = b[i + 5] - dz * mj;
+            b[j + 3] = b[j + 3] + dx * mi;
+            b[j + 4] = b[j + 4] + dy * mi;
+            b[j + 5] = b[j + 5] + dz * mi;
+            j += 7;
+        }
+        i += 7;
+    }
+    i = 0;
+    while i < 35 {
+        b[i] = b[i] + dt * b[i + 3];
+        b[i + 1] = b[i + 1] + dt * b[i + 4];
+        b[i + 2] = b[i + 2] + dt * b[i + 5];
+        i += 7;
+    }
+}
+
+float64 energy = fn(float64* b) {
+    let e := 0.0;
+    let i := 0 as ulong;
+    while i < 35 {
+        let vx := b[i + 3];
+        let vy := b[i + 4];
+        let vz := b[i + 5];
+        e += 0.5 * b[i + 6] * .(vx * vx + vy * vy + vz * vz);
+        let j := i + 7;
+        while j < 35 {
+            let dx := b[i] - b[j];
+            let dy := b[i + 1] - b[j + 1];
+            let dz := b[i + 2] - b[j + 2];
+            e -= b[i + 6] * b[j + 6] / root(dx * dx + dy * dy + dz * dz);
+            j += 7;
+        }
+        i += 7;
+    }
+    e
+}
+
+long solve = fn(ulong n) {
+    let b := alloc(280) as float64*;
+    fill(b);
+    let step := 0 as ulong;
+    while step < n {
+        advance(b, 0.01);
+        step++;
+    }
+    .(energy(b) * 1e15) as long
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

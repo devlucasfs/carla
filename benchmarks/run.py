@@ -27,6 +27,8 @@ BENCHES = {
     # arrays
     "sieve": (50_000_000, 1000), "sum": (500_000, 100), "matmul": (400, 20), "floyd": (500, 20),
     "knapsack": (1_000_000, 500), "lcs": (12_000, 100),
+    # floating point
+    "nbody": (200_000, 100), "mandelbrot": (1000, 50), "spectral": (1500, 50),
     # memory with no pattern
     "chase": (10_000_000, 1000), "hashtable": (10_000_000, 1000),
 }

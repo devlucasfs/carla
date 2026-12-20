@@ -1,0 +1,71 @@
+fn root(x: f64) -> f64 {
+    let mut r = if x < 1.0 { 1.0 } else { x };
+    loop {
+        let next = 0.5 * (r + x / r);
+        if next >= r {
+            return r;
+        }
+        r = next;
+    }
+}
+
+fn advance(b: &mut [f64; 35], dt: f64) {
+    for i in (0..35).step_by(7) {
+        for j in (i + 7..35).step_by(7) {
+            let dx = b[i] - b[j];
+            let dy = b[i + 1] - b[j + 1];
+            let dz = b[i + 2] - b[j + 2];
+            let dd = dx * dx + dy * dy + dz * dz;
+            let mag = dt / (dd * root(dd));
+            let mi = b[i + 6] * mag;
+            let mj = b[j + 6] * mag;
+            b[i + 3] -= dx * mj;
+            b[i + 4] -= dy * mj;
+            b[i + 5] -= dz * mj;
+            b[j + 3] += dx * mi;
+            b[j + 4] += dy * mi;
+            b[j + 5] += dz * mi;
+        }
+    }
+    for i in (0..35).step_by(7) {
+        b[i] += dt * b[i + 3];
+        b[i + 1] += dt * b[i + 4];
+        b[i + 2] += dt * b[i + 5];
+    }
+}
+
+fn energy(b: &[f64; 35]) -> f64 {
+    let mut e = 0.0;
+    for i in (0..35).step_by(7) {
+        let (vx, vy, vz) = (b[i + 3], b[i + 4], b[i + 5]);
+        e += 0.5 * b[i + 6] * (vx * vx + vy * vy + vz * vz);
+        for j in (i + 7..35).step_by(7) {
+            let dx = b[i] - b[j];
+            let dy = b[i + 1] - b[j + 1];
+            let dz = b[i + 2] - b[j + 2];
+            e -= b[i + 6] * b[j + 6] / root(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    e
+}
+
+fn solve(n: u64) -> i64 {
+    #[rustfmt::skip]
+    let mut b = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 39.47841760435743,
+        4.841431442464721, -1.1603200440274284, -0.10362204447112311, 0.606326392995832, 2.81198684491626, -0.02521836165988763, 0.03769367487038949,
+        8.34336671824458, 4.124798564124305, -0.403523417114321, -1.0107743461787924, 1.8256623712304119, 0.008415761376584154, 0.011286326131968767,
+        12.894369562139131, -15.111151401698631, -0.22330757889265573, 1.0827910064415354, 0.8687130181696082, -0.010832637401363636, 0.0017237240570597112,
+        15.379697114850917, -25.919314609987964, 0.17925877295037118, 0.979090732243898, 0.5946989986476761, -0.034755955504078104, 0.0020336868699246304,
+    ];
+    for _ in 0..n {
+        advance(&mut b, 0.01);
+    }
+    (energy(&b) * 1e15) as i64
+}
+
+fn main() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    println!("{}", solve(line.trim().parse().unwrap()));
+}

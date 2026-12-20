@@ -67,7 +67,7 @@ int main = fn() {
 Hello, World in Carla!
 ```
 
-`@_start` is shorthand for `..@import("entry");`, which provides the entry point that calls `main`.
+`@_start` imports `entry`, the module that provides the entry point that calls `main`.
 
 > [!NOTE]
 > To keep the other examples short, they leave out `..@import("basic");`, `const io := @import("stdio");` and the `main` function. Lines after `-- in main` go inside `main`.
@@ -93,7 +93,9 @@ io.printf("% %\n", c, limit);
 13 4096
 ```
 
-Comments start with `--`. Integers can be decimal, hexadecimal (`0xFF`) or octal (`0o17`).
+Comments start with `--`. Integers can be decimal, hexadecimal (`0xFF`) or octal (`0o17`). Numbers with a point or an exponent (`1.5`, `1e-9`) are floating point, and are `float64` unless they are used with another type.
+
+A constant has no address: each use of it is the value itself, so it can also be the size of an array (`.[int; limit]`). `const name: type = value;` states the type. A constant declared inside a function ends with its block, and one at the top level belongs to its file (see [Imports](#imports)).
 
 There are **no implicit conversions** between types. A literal adapts to the type it is used with; anything else needs `as`:
 
@@ -119,6 +121,9 @@ Two details about precedence: expressions are grouped with `.( )`, and `as` read
 | `int16` `short` `ishort`, `uint16` `ushort` | 16 bits |
 | `int32` `word` `iword`, `uint32` `uword` | 32 bits |
 | `int64` `long` `ilong`, `uint64` `ulong` | 64 bits |
+| `int128`, `int256`, `int512`, `int1024`, `int2048`, and the same with `uint` | 128 to 2048 bits, [where the target has them](#numbers-of-more-than-64-bits) |
+| `float16` `half`, `float32` `float`, `float64` `double` | IEEE 754 floating point with 16, 32 and 64 bits |
+| `float128`, `float256`, `float512`, `float1024` | Floating point with 34, 71, 147 and 300 digits, where the target has the integers of twice the size |
 | `bool` | `true` / `false` |
 | `T*`, `generic_ptr`, `fn_ref` | Typed pointer, untyped pointer, function address |
 | `c_strz` | NUL-terminated text (the type of `"..."`) |
@@ -126,6 +131,45 @@ Two details about precedence: expressions are grouped with `.( )`, and `as` read
 | `\|A, B\|`, `.[T; N]` | Tuple, array |
 
 `using Name = Type;` gives a type a name.
+
+Floating point has `+ - * / %`, the comparisons, `++`, `--` and `as` to and from the integers (which drops the fraction):
+
+```carla
+-- in main
+let third := 1.0 / 3.0;
+let small := third as float;
+io.printf("% % %\n", third, small, .(third * 10.0) as int);
+```
+
+```text
+0.3333333333333333 0.33333334 3
+```
+
+They print with the fewest digits that give the same number back.
+
+#### Numbers of more than 64 bits
+
+They are ordinary numbers: the same operators, `as`, literals, arrays, tuples, `switch`, `printf` and `@json`.
+
+```carla
+-- in main
+let big := .(1 as uint256) << 200;
+int1024 debt = -5;
+float128 third = .(1 as float128) / 3;
+io.printf("%\n%\n%\n", big + 1, debt * 1000000007, third);
+```
+
+```text
+1606938044258990275541962092341162602522202993782792835301377
+-5000000035
+0.3333333333333333333333333333333333
+```
+
+Each target has its own limit: Carla asks Morgana how big the integers it can operate are, and only then the types exist. x86_64 and LLVM go up to 2048 bits, AVR and Xtensa up to 64. A float needs integers of twice its size, so `float1024` is there because `uint2048` is. Using a type that the target doesn't have is a compile error.
+
+Integers are native: a sum is a chain of `adc`, a product uses `mul`, and copies, `&`, `|`, `^` and equality go 128 bits at a time through SSE2. A carry can't cross the lanes of a SIMD register, which is why sums don't use it. No processor has these floats, so their operations are functions of the library `wide`, made with those integers and rounded once, to the nearest. They are much slower than `float64`.
+
+A literal that doesn't fit in an `int` takes the smallest wide type that holds it. A wide float takes every digit of its literal, but a value already calculated as `float64` isn't accepted: write `.(1 as float128) / 3`, and not `1.0 / 3.0`.
 
 ### Functions and returns
 
@@ -656,11 +700,11 @@ namespace math {
     namespace deep { int thrice = fn(int x) { x * 3 } }
 }
 
-set_symbol! double = math.twice;     -- another name for the same symbol
+set_symbol! dup = math.twice;        -- another name for the same symbol
 set_symbol! m = math;                -- works for namespaces too
 
 -- in main
-io.printf("% % % %\n", math.four_times(2), math.deep.thrice(2), double(4), m.twice(5));
+io.printf("% % % %\n", math.four_times(2), math.deep.thrice(2), dup(4), m.twice(5));
 ```
 
 ```text
@@ -904,7 +948,8 @@ io.println(list);
 | Tuple with `json` or `id` notes | Object. The key is the `json` note, or else the `id` one |
 | Member with `json:"-"` | Left out |
 | Tuple without those notes, array | Array |
-| Integers, `char` | Number |
+| Integers of any size, `char` | Number, with all the digits |
+| `float16` to `float1024` | Number, or `null` for an infinity or a NaN |
 | `bool` | `true` / `false` |
 | `string`, `heap_string`, `c_strz` | Escaped string, or `null` for a null pointer |
 
@@ -924,7 +969,20 @@ io.println("imported");
 imported
 ```
 
-- Direct imports are included only once. To allow repetition, start the file with `@pragma always`.
+A name is a library of `~/.carla/libs`. A path that starts with `./` is a file, relative to the one that imports it: `@import("./shapes.crl")`.
+
+Functions and types are visible to whoever imports their file. Constants, the names given to imports and the macros of `@define` and `@match` are private to it, unless they are declared with `our`:
+
+```carla
+-- shapes.crl
+const half_turn := 180;           -- only for this file
+our const sides := 4;             -- also `shapes.sides` outside
+our @define AREA(a, b) { a * b }  -- `AREA` can be used by who imports this file
+our ..@import("./colors.crl");    -- passes on what `colors.crl` exposes with `our`
+```
+
+- A file is compiled only once, even if several files import it. To repeat it at each `..@import`, start the file with `@pragma always`.
+- Macros also go the other way: the imported file starts with all the macros that the importing one has at that line, `our` or not. It can define its own with the same names.
 - Inside a library, `@outside { ..@import("strings"); }` keeps those imports out of the namespace the library is imported into.
 
 The standard library is deliberately small:
@@ -936,6 +994,8 @@ The standard library is deliberately small:
 | `stdio` | `print`, `println`, `printf`, `sprintf`, buffered output |
 | `memory` | `alloc`, `dump` |
 | `json` | Runtime half of `@json` |
+| `floats` | Text of floating point numbers, used by `stdio` and `json` |
+| `wide`, `wide_text` | Operations and text of the [numbers of more than 64 bits](#numbers-of-more-than-64-bits). They are imported by themselves, only into programs that have those numbers |
 | `errors` | The `error` type and `err()` / `what()` |
 | `sys` | `read`, `write` |
 | `net/request`, `net/dns` | TCP client and DNS lookup |
@@ -1038,52 +1098,55 @@ The same algorithm written the same way in each language, single-threaded. Times
 
 | Benchmark | Carla | Go | Rust | Zig |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | **302** | 460 | 284 | 288 |
-| `ackermann` | **109** | 268 | 110 | 159 |
-| `tak` | **656** | 875 | 802 | 931 |
-| `nqueens` | **173** | 185 | 172 | 165 |
-| `collatz` | **213** | 490 | 272 | 213 |
-| `gcd` | **164** | 165 | 164 | 164 |
-| `primes` | **412** | 414 | 413 | 413 |
-| `modpow` | **70** | 67 | 69 | 68 |
-| `fnv` | **298** | 299 | 297 | 297 |
-| `crc32` | **396** | 397 | 395 | 400 |
-| `strsearch` | **179** | 222 | 173 | 175 |
-| `life` | **383** | 556 | 404 | 406 |
-| `insertion` | **147** | 246 | 153 | 152 |
-| `quicksort` | **303** | 317 | 308 | 292 |
-| `heapsort` | **303** | 327 | 336 | 310 |
-| `bsearch` | **409** | 509 | 506 | 415 |
-| `sieve` | **351** | 352 | 352 | 349 |
-| `sum` | **64** | 255 | 65 | 252 |
-| `matmul` | **37** | 54 | 47 | 37 |
-| `floyd` | **63** | 94 | 83 | 64 |
-| `knapsack` | **199** | 203 | 182 | 196 |
-| `lcs` | **384** | 386 | 406 | 374 |
-| `chase` | **503** | 493 | 497 | 495 |
-| `hashtable` | **387** | 391 | 372 | 351 |
-| **Geometric mean** (Carla = 1, lower is better) | **1.00** | 1.29 | 1.05 | 1.08 |
+| `fib` | **301** | 461 | 284 | 285 |
+| `ackermann` | **110** | 269 | 110 | 160 |
+| `tak` | **664** | 897 | 819 | 954 |
+| `nqueens` | **177** | 188 | 175 | 168 |
+| `collatz` | **216** | 496 | 274 | 214 |
+| `gcd` | **165** | 166 | 166 | 165 |
+| `primes` | **414** | 417 | 415 | 414 |
+| `modpow` | **70** | 68 | 69 | 69 |
+| `fnv` | **300** | 302 | 299 | 299 |
+| `crc32` | **402** | 404 | 401 | 405 |
+| `strsearch` | **183** | 228 | 176 | 179 |
+| `life` | **396** | 575 | 416 | 419 |
+| `insertion` | **153** | 216 | 157 | 157 |
+| `quicksort` | **315** | 333 | 323 | 305 |
+| `heapsort` | **384** | 424 | 428 | 399 |
+| `bsearch` | **471** | 585 | 591 | 470 |
+| `sieve` | **460** | 469 | 465 | 461 |
+| `sum` | **65** | 260 | 65 | 257 |
+| `matmul` | **38** | 56 | 48 | 38 |
+| `floyd` | **64** | 95 | 84 | 65 |
+| `knapsack` | **211** | 219 | 194 | 224 |
+| `lcs` | **390** | 395 | 416 | 383 |
+| `nbody` | **85** | 86 | 78 | 57 |
+| `mandelbrot` | **135** | 134 | 138 | 138 |
+| `spectral` | **111** | 112 | 111 | 110 |
+| `chase` | **581** | 590 | 564 | 579 |
+| `hashtable` | **434** | 456 | 430 | 440 |
+| **Geometric mean** (Carla = 1, lower is better) | **1.00** | 1.26 | 1.04 | 1.07 |
 | **Binary size** (`fib`, default build) | **14 KiB** | 2,496 KiB | 4,247 KiB | 3,754 KiB |
 
-Over the 24 programs, Go takes 1.29 times Carla's time on average, Zig 1.08 and Rust 1.05. Counting a difference of up to 5% as a tie:
+Over the 27 programs, Go takes 1.26 times Carla's time on average, Zig 1.07 and Rust 1.04. Counting a difference of up to 5% as a tie:
 
 | Carla against | Faster | Level | Slower |
 | --- | ---: | ---: | ---: |
-| Go | 13 | 11 | 0 |
-| Rust | 8 | 14 | 2 |
-| Zig | 4 | 19 | 1 |
+| Go | 15 | 12 | 0 |
+| Rust | 8 | 16 | 3 |
+| Zig | 5 | 19 | 3 |
 
-It still loses by more than 5% in `hashtable` (10% to Zig), `knapsack` (9% to Rust) and `fib` (6% to Rust). Carla's binaries are the smallest by a wide margin, although the other sizes include debug information and symbols that can be stripped.
+It still loses by more than 5% in `fib` (6% to Rust), `knapsack` (9% to Rust), `nbody` (9% to Rust), `fib` (6% to Zig), `nqueens` (5% to Zig), `nbody` (49% to Zig). Carla's binaries are the smallest by a wide margin, although the other sizes include debug information and symbols that can be stripped.
 
 - **Machine:** AMD Ryzen 5 4600G, Linux x86_64, `powersave` governor, each program pinned to one core.
 - **Compilers:** this repository's Carla with a Morgana that has the x86_64 optimizer (`x86_64-linux/optimize.hpp` and `regalloc.hpp`), Go 1.27.5, Rust 1.96.0 (`-C opt-level=3`), Zig 0.17.1 (`-O ReleaseFast`).
 - **Input:** `n` is read at run time, so no compiler can solve the problem while building. Every run checks that all languages print the same result.
 - **Jai** isn't in the table because its compiler is in closed beta and wasn't available to measure.
 
-These are small integer programs, not whole applications, and floating point is missing because Carla doesn't support it yet. The sources are in [`benchmarks/`](./benchmarks); to repeat the measurements:
+These are small programs, not whole applications. Three of them use floating point (`nbody`, `mandelbrot` and `spectral`, all with `float64`); `nbody` has its own square root, the same in every language, because Carla doesn't have one yet. The sources are in [`benchmarks/`](./benchmarks); to repeat the measurements:
 
 ```sh
-python3 benchmarks/run.py                       # everything, about 6 minutes
+python3 benchmarks/run.py                       # everything, about 7 minutes
 python3 benchmarks/run.py --only fib quicksort  # just some of them
 python3 benchmarks/run.py --cache               # measures only Carla again, the others come from the last --cache run
 CARLA=path/to/carla python3 benchmarks/run.py   # with another Carla binary
@@ -1106,7 +1169,7 @@ CARLA=path/to/carla python3 benchmarks/run.py   # with another Carla binary
 | **Carla** | The language and its compiler (this repository) |
 | [**Morgana**](https://github.com/devlucasfs/morgana) | Machine-code backend. Carla doesn't depend on LLVM or QBE |
 | [**Runa**](https://github.com/devlucasfs/runa) | Lua-based compile-time environment, used by `constexpr` |
-| [**Norn**](https://github.com/devlucasfs/norn) | Precompiler: `@import`, `@outside`, `@define`, `@for` |
+| [**Norn**](https://github.com/devlucasfs/norn) | Precompiler, a library that Carla runs on each file: `@define`, `@match`, `@for`, `@if` |
 | [**Eva**](https://github.com/carla-repos/eva) | Configuration language of `target.eva` |
 | [**Samar**](https://github.com/devlucasfs/samar) | Build orchestration, through the `Sake` file |
 
@@ -1125,7 +1188,10 @@ These are current gaps in the alpha, not design decisions:
 - **Tuple types written inline in a builtin**, as in `@sizeof(|int, byte|)`, are split at the comma. Name the type with `using` first.
 - **Registers:** `reg[reg, ...]` and assignments to `reg[...]` are currently rejected by the compiler.
 - **Comparisons inside a returned tuple** (`x, x > 2`) fail to build. Return `true` / `false` from an `if` instead.
-- **Floating point** isn't supported by the backend yet.
+- **Floating point** works on x86_64 and through LLVM, not on AVR or Xtensa. `float16` needs a processor with F16C. Concepts don't accept floats yet, and there is no math library: declare the functions of the C one with `extern` and build with `-l shared:m`.
+- **Numbers of more than 64 bits** are passed by reference, so they can't be arguments of a C function. On Windows they haven't been tested yet.
+- **`half` and `float16`**, like `short` and `int16`, are different names to the compiler: going from one to the other needs `as`.
+- **Circular imports** work with `..@import`, but not between files that import each other with a name.
 - **Short global names** such as `c` or `i` can clash with local variables of the standard library.
 
 ## License

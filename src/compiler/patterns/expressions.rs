@@ -17,6 +17,7 @@ use crate::{
             types::{self, Base, CarlaType, Variadic, ANY_DIM},
         },
         scanner::{
+            self,
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
             Keywords::{As, Fn as FnKw, Reg, RegOk, Syscall},
@@ -30,15 +31,18 @@ use crate::{
             },
         },
         symbols::{
-            Overload,
-            Symbol::{self, BType, ExternFunction, TypeAlias, UnfoldFunction, Variable},
+            Overload, Signature,
+            Symbol::{self, BType, Const, ExternFunction, TypeAlias, UnfoldFunction, Variable},
             Symbols,
         },
+        wide::{self, Big},
     },
-    morgana::MorganaType,
+    morgana::{self, MorganaType},
+    utils::compiler_outputs::CompilerOutputs,
 };
 
 const DEFAULT_INT: &str = "int";
+const DEFAULT_FLOAT: &str = "float64";
 const DEFAULT_BOOL: &str = "bool";
 const DEFAULT_CSTRZ: &str = "c_strz";
 const DEFAULT_SYSCALL_RET: &str = "int";
@@ -157,6 +161,13 @@ impl BinOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Integer(i128, CarlaType),
+    /// An integer that doesn't fit in the one above.
+    Big(Big, CarlaType),
+    /// Already rounded to its type. The text is how it was written, for a wide float to read it
+    /// again; what comes from a calculation doesn't have one.
+    Float(f64, String, CarlaType),
+    /// The bits of a float of more than 64 bits.
+    WideFloat(Big, CarlaType),
     String(String, CarlaType),
     Boolean(bool, CarlaType),
     Nil,
@@ -182,6 +193,9 @@ impl Expr {
         match self {
             Expr::Nil => CarlaType::untyped_ptr(),
             Expr::Integer(_, t)
+            | Expr::Big(_, t)
+            | Expr::Float(_, _, t)
+            | Expr::WideFloat(_, t)
             | Expr::String(_, t)
             | Expr::Boolean(_, t)
             | Expr::Var(_, t)
@@ -205,7 +219,13 @@ impl Expr {
     pub fn is_const(&self) -> bool {
         matches!(
             self,
-            Expr::Integer(..) | Expr::String(..) | Expr::Boolean(..) | Expr::Nil
+            Expr::Integer(..)
+                | Expr::Big(..)
+                | Expr::Float(..)
+                | Expr::WideFloat(..)
+                | Expr::String(..)
+                | Expr::Boolean(..)
+                | Expr::Nil
         )
     }
 }
@@ -438,6 +458,204 @@ fn is_int_ty(t: &CarlaType) -> bool {
     !is_ptr(t) && morgana_of(t).map_or(false, |m| is_int(&m))
 }
 
+/// Bits of a float type.
+fn float_size(t: &CarlaType) -> Option<i32> {
+    match morgana_of(t) {
+        Some(MorganaType::Float(bits)) if !is_ptr(t) => Some(bits),
+        _ => None,
+    }
+}
+
+fn is_float_ty(t: &CarlaType) -> bool {
+    float_size(t).is_some()
+}
+
+/// A float that no processor operates: its operations are functions of the library `wide`.
+pub fn is_wide_float(t: &CarlaType) -> bool {
+    float_size(t).is_some_and(|bits| bits > 64)
+}
+
+/// Bits of an integer type of more than 64, and if it has a sign.
+fn wide_int(t: &CarlaType) -> Option<(i32, bool)> {
+    match morgana_of(t) {
+        _ if is_ptr(t) => None,
+        Some(MorganaType::Integer(bits)) if bits > 64 => Some((bits, true)),
+        Some(MorganaType::UInteger(bits)) if bits > 64 => Some((bits, false)),
+        _ => None,
+    }
+}
+
+/// The value of an integer literal, of any size.
+fn big_int(e: &Expr) -> Option<Big> {
+    match e {
+        Expr::Big(v, _) => Some(v.clone()),
+        _ => literal_int(e).map(Big::from),
+    }
+}
+
+/// The integer literal `v`, if it fits in `ty`.
+fn int_expr(v: Big, ty: &CarlaType) -> Result<Expr, String> {
+    let fits = match morgana_of(ty) {
+        Some(MorganaType::Integer(0)) => v.fits(64, true),
+        Some(MorganaType::UInteger(0)) => v.fits(64, false),
+        Some(MorganaType::Integer(bits)) => v.fits(bits, true),
+        Some(MorganaType::UInteger(bits)) => v.fits(bits, false),
+        _ => false,
+    };
+    if !fits {
+        return Err(format!(
+            "the value {v} doesn't fit in `{}` (compile-time overflow)",
+            ty.to_string()
+        ));
+    }
+    Ok(match v.to_i128() {
+        Some(small) => Expr::Integer(small, ty.clone()),
+        None => Expr::Big(v, ty.clone()),
+    })
+}
+
+/// The function of the library `wide` that does `name` with the type `ty`.
+pub fn wide_symbol(ty: &CarlaType, name: &str) -> String {
+    let base = CarlaType::from_basic(&format!("float{}", float_size(ty).unwrap_or_default()));
+    abi::extension_symbol(&base, &format!("wide_{name}"))
+}
+
+fn wide_call(
+    ty: &CarlaType,
+    name: &str,
+    args: Vec<Expr>,
+    ret: CarlaType,
+    syms: &Symbols,
+) -> Result<Expr, String> {
+    let symbol = wide_symbol(ty, name);
+    if syms.lookup(&symbol).is_none() {
+        return Err(format!("`{}` needs the library `wide`, which isn't installed", ty.to_string()));
+    }
+    Ok(Expr::Call(symbol, args, ret))
+}
+
+/// An operation with two values of the same wide float type. A comparison function gives one bit:
+/// 1 less, 2 equal, 4 greater, 8 if one of them is a NaN.
+fn wide_binary(op: BinOp, l: Expr, r: Expr, ty: CarlaType, syms: &Symbols) -> Result<Expr, String> {
+    let float = l.ty();
+    let name = match op {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::Div => "div",
+        BinOp::Rem => "rem",
+        _ => "order",
+    };
+    if name != "order" {
+        return wide_call(&float, name, vec![l, r], ty, syms);
+    }
+
+    let mask = match op {
+        BinOp::Lt => 1,
+        BinOp::Eq => 2,
+        BinOp::Le => 3,
+        BinOp::Gt => 4,
+        BinOp::Ge => 6,
+        _ => 13,
+    };
+    let int = builtin(syms, DEFAULT_INT)?;
+    let order = wide_call(&float, name, vec![l, r], int.clone(), syms)?;
+    let found = make_binary(BinOp::BitAnd, order, Expr::Integer(mask, int.clone()), syms)?;
+    make_binary(BinOp::Ne, found, Expr::Integer(0, int), syms)
+}
+
+/// `x as to`, where one of the two types is a wide float.
+///
+/// The library converts from and to the integer of twice the size of the float (or the biggest one
+/// there is, if the other integer is bigger), and from and to each one of the floats.
+fn wide_cast(x: Expr, to: CarlaType, syms: &Symbols) -> Result<Expr, String> {
+    let from = x.ty();
+    let int_of = |float: &CarlaType, int: &CarlaType, signed: bool| {
+        let double = float_size(float).unwrap_or_default() * 2;
+        let big = wide_int(int).is_some_and(|(bits, _)| bits > double);
+        let bits = if big { 2048 } else { double };
+        let ty = builtin(syms, &format!("{}{bits}", if signed { "int" } else { "uint" }))?;
+        Ok::<_, String>((ty, if big { "_big" } else { "" }))
+    };
+
+    if is_int_ty(&from) {
+        let signed = is_signed_int(&from);
+        let (int, big) = int_of(&to, &from, signed)?;
+        let name = format!("from_{}int{big}", if signed { "" } else { "u" });
+        return wide_call(&to, &name, vec![make_cast(x, int, syms)?], to.clone(), syms);
+    }
+    if is_int_ty(&to) {
+        let (int, big) = int_of(&from, &to, false)?;
+        let value = wide_call(&from, &format!("to_int{big}"), vec![x], int, syms)?;
+        return make_cast(value, to, syms);
+    }
+
+    let name = match (float_size(&from), float_size(&to)) {
+        (Some(a), Some(b)) if a == b => return Ok(Expr::Cast(Box::new(x), to)),
+        // a small one is exact in a float64
+        (Some(bits), Some(_)) if bits < 64 => {
+            let x = make_cast(x, builtin(syms, DEFAULT_FLOAT)?, syms)?;
+            return wide_cast(x, to, syms);
+        }
+        (Some(64), Some(_)) => return wide_call(&to, "from_float64", vec![x], to.clone(), syms),
+        (_, bits) => format!("to_float{}", bits.unwrap_or_default()),
+    };
+    wide_call(&from, &name, vec![x], to, syms)
+}
+
+/// The literal `v`, written as `text`, as a `ty`, which has `bits` bits.
+fn float_literal(v: f64, text: &str, bits: i32, ty: &CarlaType) -> Result<Expr, String> {
+    if bits > 64 {
+        if text.is_empty() {
+            return Ok(Expr::WideFloat(wide::from_f64(v, bits), ty.clone()));
+        }
+        return match wide::float_bits(text, bits) {
+            Some(v) => Ok(Expr::WideFloat(v, ty.clone())),
+            None => Err(format!(
+                "the value {text} doesn't fit in `{}` (compile-time overflow)",
+                ty.to_string()
+            )),
+        };
+    }
+
+    let rounded = morgana::float_round(v, bits);
+    if rounded.is_infinite() && v.is_finite() {
+        return Err(format!(
+            "the value {v:?} doesn't fit in `{}` (compile-time overflow)",
+            ty.to_string()
+        ));
+    }
+    Ok(Expr::Float(rounded, text.to_string(), ty.clone()))
+}
+
+/// An integer literal used as a float. It has to be exact.
+fn float_from_int(v: &Big, bits: i32, ty: &CarlaType) -> Result<Expr, String> {
+    let value = int_as_float(v, bits, ty);
+    if v.significant_bits() > wide::precision(bits) || value.is_err() {
+        return Err(format!(
+            "`{}` can't hold the integer {v} exactly (write it as a float, `{v}.0`, to round it)",
+            ty.to_string()
+        ));
+    }
+    value
+}
+
+/// The nearest float to an integer literal.
+fn int_as_float(v: &Big, bits: i32, ty: &CarlaType) -> Result<Expr, String> {
+    let text = v.to_string();
+    let value = match v.to_i128() {
+        Some(v) => v as f64,
+        None => text.parse().unwrap_or(f64::INFINITY),
+    };
+    if value.is_infinite() && bits <= 64 {
+        return Err(format!(
+            "the value {text} doesn't fit in `{}` (compile-time overflow)",
+            ty.to_string()
+        ));
+    }
+    float_literal(value, &text, bits, ty)
+}
+
 fn is_signed_int(t: &CarlaType) -> bool {
     !is_ptr(t) && matches!(morgana_of(t), Some(MorganaType::Integer(_)))
 }
@@ -494,7 +712,7 @@ fn unsupported(op: impl std::fmt::Debug, tys: &[&CarlaType]) -> String {
 
 fn type_unary(op: UnOp, t: &CarlaType) -> Result<CarlaType, String> {
     match (op, morgana_of(t)) {
-        (UnOp::Neg, Some(MorganaType::Integer(_))) => Ok(t.clone()),
+        (UnOp::Neg, Some(MorganaType::Integer(_) | MorganaType::Float(_))) => Ok(t.clone()),
         (UnOp::Neg, Some(MorganaType::UInteger(_))) => {
             Err(format!("can't negate `{}`: it is an unsigned type", t.to_string()))
         }
@@ -539,7 +757,13 @@ fn type_binary(
         return Err(unsupported(op, &[l, r]));
     };
 
-    if !is_int(&ml) || !is_int(&mr) {
+    let is_float = |m: &MorganaType| matches!(m, MorganaType::Float(_));
+    let number = |m: &MorganaType| is_int(m) || is_float(m);
+    let only_int = matches!(
+        op,
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::BitNot | BinOp::Shl | BinOp::Shr
+    );
+    if !number(&ml) || !number(&mr) || (only_int && (is_float(&ml) || is_float(&mr))) {
         return Err(unsupported(op, &[l, r]));
     }
 
@@ -564,17 +788,90 @@ fn adapt(lit: Expr, to: &CarlaType) -> Result<Expr, String> {
             check_fits(*v, to)?;
             Ok(Expr::Integer(*v, to.clone()))
         }
+        (Expr::Big(v, _), Some(m)) if is_int(&m) => int_expr(v.clone(), to),
+        (Expr::Integer(..) | Expr::Big(..), Some(MorganaType::Float(bits))) => {
+            float_from_int(&big_int(&lit).unwrap_or_default(), bits, to)
+        }
+        // with the digits that were written, but not with a result that was already rounded
+        (Expr::Float(_, text, from), Some(MorganaType::Float(bits)))
+            if bits > 64 && text.is_empty() =>
+        {
+            Err(format!(
+                "this value was calculated at compile time as a `{}`, with less precision than a \
+                 `{}`: give a type to one of its literals (`1.0 as {}`)",
+                from.to_string(),
+                to.to_string(),
+                to.to_string()
+            ))
+        }
+        (Expr::Float(v, text, _), Some(MorganaType::Float(bits))) => {
+            float_literal(*v, text, bits, to)
+        }
         _ => Ok(lit),
     }
+}
+
+/// A literal where a float or an integer of more than 64 bits is expected (`float x = 1.5;`,
+/// `return 2;`) takes that type. Anything else comes back as it is, for the caller to check.
+pub fn adapt_float(value: &Compiled, to: &CarlaType) -> Compiled {
+    match value {
+        Compiled::Const(e) if is_float_ty(to) || wide_int(to).is_some() => match adapt(e.clone(), to) {
+            Ok(e) => Compiled::Const(e),
+            Err(e) => {
+                CompilerOutputs::fatal(e);
+                unreachable!()
+            }
+        },
+        _ => value.clone(),
+    }
+}
+
+/// A float is never mixed with another type, not even one of the same size. An integer of more than
+/// 64 bits, only with one of the same size.
+pub fn same_float(got: &CarlaType, want: &CarlaType) -> Result<(), String> {
+    let wide = |t: &CarlaType| wide_int(t).map(|(bits, _)| bits);
+    let floats = is_float_ty(got) || is_float_ty(want);
+    if (floats && morgana_of(got) != morgana_of(want)) || wide(got) != wide(want) {
+        return Err(format!(
+            "expected a `{}`, found a `{}` (no implicit conversion; use `as`)",
+            want.to_string(),
+            got.to_string()
+        ));
+    }
+    Ok(())
 }
 
 fn make_unary(op: UnOp, x: Expr) -> Result<Expr, String> {
     let ty = type_unary(op, &x.ty())?;
     let folded = match (op, &x) {
         (UnOp::Neg, Expr::Integer(i, _)) => {
-            let v = i.checked_neg().ok_or("compile-time overflow")?;
+            let Some(v) = i.checked_neg() else {
+                return int_expr(Big::from(*i).neg(), &ty);
+            };
             check_fits(v, &ty)?;
             Some(Expr::Integer(v, ty.clone()))
+        }
+        (UnOp::Neg, Expr::Big(v, _)) => Some(int_expr(v.neg(), &ty)?),
+        (UnOp::Neg, Expr::Float(v, text, _)) => {
+            let text = match text.strip_prefix('-') {
+                Some(rest) => rest.to_string(),
+                None if text.is_empty() => String::new(),
+                None => format!("-{text}"),
+            };
+            Some(Expr::Float(-v, text, ty.clone()))
+        }
+        (UnOp::Neg, Expr::WideFloat(v, _)) => {
+            let sign = wide::sign_bit(float_size(&ty).unwrap_or_default());
+            Some(Expr::WideFloat(v.bitwise(&sign, |a, b| a ^ b), ty.clone()))
+        }
+        (UnOp::Not, Expr::Integer(..) | Expr::Big(..)) if wide_int(&ty).is_some() => {
+            let v = big_int(&x).unwrap_or_default();
+            let ones = Big::from(-1);
+            let v = match wide_int(&ty) {
+                Some((bits, false)) => Big::from(1).shl(bits as usize).add(&ones).sub(&v),
+                _ => ones.sub(&v),
+            };
+            Some(int_expr(v, &ty)?)
         }
         (UnOp::Not, Expr::Boolean(b, _)) => Some(Expr::Boolean(!b, ty.clone())),
         (UnOp::Not, Expr::Integer(i, _)) => Some(Expr::Integer(!(*i as i128), ty.clone())),
@@ -607,14 +904,36 @@ fn make_binary(op: BinOp, l: Expr, r: Expr, syms: &Symbols) -> Result<Expr, Stri
             let t = l.ty();
             (l, adapt(r, &t)?)
         }
-        _ => (l, r),
+        // `1.5 + 2`
+        _ => match (&l, &r) {
+            (Expr::Integer(..) | Expr::Big(..), Expr::Float(_, _, t)) => (adapt(l, t)?, r),
+            (Expr::Float(_, _, t), Expr::Integer(..) | Expr::Big(..)) => {
+                let t = t.clone();
+                (l, adapt(r, &t)?)
+            }
+            // `.(1 as uint256) << 200`, `.(1 as float128) / 3`
+            _ if has_wide_type(&l) && !has_wide_type(&r) => {
+                let t = l.ty();
+                (l, adapt(r, &t)?)
+            }
+            _ if has_wide_type(&r) && !has_wide_type(&l) => (adapt(l, &r.ty())?, r),
+            _ => (l, r),
+        },
     };
 
     let ty = type_binary(op, &l.ty(), &r.ty(), &bool_ty)?;
     if let Some(folded) = fold_binary(op, &l, &r, &ty)? {
         return Ok(folded);
     }
+    if is_wide_float(&l.ty()) {
+        return wide_binary(op, l, r, ty, syms);
+    }
     Ok(Expr::Binary(op, Box::new(l), Box::new(r), ty))
+}
+
+fn has_wide_type(e: &Expr) -> bool {
+    let ty = e.ty();
+    is_wide_float(&ty) || wide_int(&ty).is_some()
 }
 
 fn fold_logical(op: BinOp, l: &Expr, r: &Expr, ty: &CarlaType) -> Option<Expr> {
@@ -650,6 +969,40 @@ fn fold_binary(op: BinOp, l: &Expr, r: &Expr, ty: &CarlaType) -> Result<Option<E
             Ne => Some(Expr::Boolean(a != b, ty.clone())),
             _ => None,
         });
+    }
+
+    if let (Expr::Float(a, _, t), Expr::Float(b, _, _)) = (l, r) {
+        let compared = match op {
+            Eq => Some(a == b),
+            Ne => Some(a != b),
+            Lt => Some(a < b),
+            Le => Some(a <= b),
+            Gt => Some(a > b),
+            Ge => Some(a >= b),
+            _ => None,
+        };
+        if let Some(v) = compared {
+            return Ok(Some(Expr::Boolean(v, ty.clone())));
+        }
+
+        let v = match op {
+            Add => a + b,
+            Sub => a - b,
+            Mul => a * b,
+            Div => a / b,
+            Rem => a % b,
+            _ => unreachable!("rejected by type_binary"),
+        };
+        // a smaller float is rounded twice, which gives the same as once for these operations
+        let v = float_size(t).map_or(v, |bits| morgana::float_round(v, bits));
+        return Ok(Some(Expr::Float(v, String::new(), ty.clone())));
+    }
+
+    if has_wide_type(l) {
+        let (Some(a), Some(b)) = (big_int(l), big_int(r)) else {
+            return Ok(None);
+        };
+        return fold_wide(op, &a, &b, &l.ty(), ty).map(Some);
     }
 
     let (Expr::Integer(a, _), Expr::Integer(b, _)) = (l, r) else {
@@ -699,10 +1052,54 @@ fn fold_binary(op: BinOp, l: &Expr, r: &Expr, ty: &CarlaType) -> Result<Option<E
     Ok(Some(Expr::Integer(v, ty.clone())))
 }
 
+/// An operation between two literals of the wide integer type `int`.
+fn fold_wide(op: BinOp, a: &Big, b: &Big, int: &CarlaType, ty: &CarlaType) -> Result<Expr, String> {
+    use BinOp::*;
+
+    if op.is_comparison() {
+        let v = match op {
+            Eq => a == b,
+            Ne => a != b,
+            Lt => a < b,
+            Le => a <= b,
+            Gt => a > b,
+            _ => a >= b,
+        };
+        return Ok(Expr::Boolean(v, ty.clone()));
+    }
+
+    let amount = || {
+        let size = wide_int(int).map_or(0, |(bits, _)| bits as i128);
+        match b.to_i128() {
+            Some(n) if (0..size).contains(&n) => Ok(n as usize),
+            _ => Err(format!("the shift amount {b} is out of range (0 to {})", size - 1)),
+        }
+    };
+    let v = match op {
+        Div | Rem if b.is_zero() => return Err("compile-time division by zero".into()),
+        Add => a.add(b),
+        Sub => a.sub(b),
+        Mul => a.mul(b),
+        Div => a.div_rem(b).0,
+        Rem => a.div_rem(b).1,
+        BitAnd => a.bitwise(b, |a, b| a & b),
+        BitOr => a.bitwise(b, |a, b| a | b),
+        BitXor => a.bitwise(b, |a, b| a ^ b),
+        Shl => a.shl(amount()?),
+        Shr => a.shr(amount()?),
+        _ => return Err(unsupported(op, &[int, int])),
+    };
+    int_expr(v, ty)
+}
+
 fn cast_allowed(from: &CarlaType, to: &CarlaType) -> bool {
     let (from_ptr, to_ptr) = (is_ptr(from), is_ptr(to));
 
+    let is_bool = |t: &CarlaType| t.to_string() == DEFAULT_BOOL;
+    let number = |t: &CarlaType| is_float_ty(t) || (is_int_ty(t) && !is_bool(t));
+
     (is_int_ty(from) && is_int_ty(to))
+        || (number(from) && number(to))
         || (from_ptr && to_ptr)
         || (from_ptr && is_word(to))
         || (is_word(from) && to_ptr)
@@ -716,7 +1113,7 @@ fn literal_int(e: &Expr) -> Option<i128> {
     }
 }
 
-fn make_cast(x: Expr, to: CarlaType) -> Result<Expr, String> {
+fn make_cast(x: Expr, to: CarlaType, syms: &Symbols) -> Result<Expr, String> {
     let from = x.ty();
     let (from_name, to_name) = (from.to_string(), to.to_string());
 
@@ -726,8 +1123,36 @@ fn make_cast(x: Expr, to: CarlaType) -> Result<Expr, String> {
 
     if !cast_allowed(&from, &to) {
         return Err(format!(
-            "can't convert `{from_name}` to `{to_name}` (only integer <-> integer, pointer <-> pointer and pointer <-> 64-bit integer are allowed)"
+            "can't convert `{from_name}` to `{to_name}` (only number <-> number, pointer <-> pointer and pointer <-> 64-bit integer are allowed)"
         ));
+    }
+
+    match (&x, float_size(&to)) {
+        (Expr::Float(v, text, _), Some(bits)) => return float_literal(*v, text, bits, &to),
+        (Expr::Integer(..) | Expr::Big(..), Some(bits)) => {
+            return int_as_float(&big_int(&x).unwrap_or_default(), bits, &to);
+        }
+        (Expr::Float(v, text, _), None) if wide_int(&to).is_some() => {
+            let exact = format!("{v}");     // `f64` writes all the digits of an integer
+            let whole = wide::integer(if text.is_empty() { &exact } else { text });
+            let Some(whole) = whole else {
+                return Err(format!(
+                    "the value {v:?} doesn't fit in `{to_name}` (compile-time overflow)"
+                ));
+            };
+            return int_expr(whole, &to);
+        }
+        (Expr::Float(v, _, _), None) => {
+            // towards zero, like at run time
+            if !v.is_finite() || v.abs() >= 2f64.powi(64) {
+                return Err(format!(
+                    "the value {v:?} doesn't fit in `{to_name}` (compile-time overflow)"
+                ));
+            }
+            check_fits(*v as i128, &to)?;
+            return Ok(Expr::Integer(*v as i128, to));
+        }
+        _ => {}
     }
 
     if is_int_ty(&to) {
@@ -735,6 +1160,27 @@ fn make_cast(x: Expr, to: CarlaType) -> Result<Expr, String> {
             check_fits(v, &to)?;
             return Ok(Expr::Integer(v, to));
         }
+        if let Expr::Big(v, _) = x {
+            return int_expr(v, &to);
+        }
+    }
+
+    if is_wide_float(&from) || is_wide_float(&to) {
+        return wide_cast(x, to, syms);
+    }
+    // no processor does these either: they go through a `float128`
+    if is_float_ty(&from) && wide_int(&to).is_some() {
+        let x = wide_cast(x, builtin(syms, "float128")?, syms)?;
+        return wide_cast(x, to, syms);
+    }
+    if let (Some((bits, signed)), Some(_)) = (wide_int(&from), float_size(&to)) {
+        let float = builtin(syms, "float128")?;
+        let (size, big) = if bits > 256 { (2048, "_big") } else { (256, "") };
+        let sign = if signed { "" } else { "u" };
+        let int = builtin(syms, &format!("{sign}int{size}"))?;
+        let args = vec![make_cast(x, int, syms)?];
+        let x = wide_call(&float, &format!("odd_from_{sign}int{big}"), args, float.clone(), syms)?;
+        return wide_cast(x, to, syms);
     }
 
     Ok(Expr::Cast(Box::new(x), to))
@@ -881,6 +1327,7 @@ fn layout_morgana(m: &MorganaType) -> Result<(i128, i128), String> {
             let size = (*b / 8) as i128;
             Ok((size, size.min(8)))
         }
+        MorganaType::Float(b) => Ok(((*b / 8) as i128, (*b / 8).min(8) as i128)),
         MorganaType::Integer(b) | MorganaType::UInteger(b) => {
             Err(format!("a {b}-bit integer doesn't have a whole number of bytes"))
         }
@@ -1037,7 +1484,7 @@ fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
 
         let mut elem = ty.clone();
         elem.dim.remove(0);
-        let first = make_cast(ptr, elem.pointer_to())?;
+        let first = make_cast(ptr, elem.pointer_to(), syms)?;
         return make_index(first, index, syms);
     }
 
@@ -1060,7 +1507,7 @@ fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
             other => Expr::TempRef(Box::new(other), ty.pointer_to()),
         };
 
-        let first = make_cast(tuple_ptr, elem.pointer_to())?;
+        let first = make_cast(tuple_ptr, elem.pointer_to(), syms)?;
         return make_index(first, index, syms);
     }
 
@@ -1108,7 +1555,7 @@ fn make_field_ptr(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String
         Expr::Binary(BinOp::Add, Box::new(ptr), Box::new(bytes), pty.clone())
     };
 
-    make_cast(address, field_ptr)
+    make_cast(address, field_ptr, syms)
 }
 
 /// Builds the `self` argument of an extended call: always a POINTER to the receiver.
@@ -1149,6 +1596,10 @@ fn builtin(syms: &Symbols, id: &str) -> Result<CarlaType, String> {
     CarlaType::named(id, syms).ok_or_else(|| format!("type '{id}' isn't registered in Symbols"))
 }
 
+fn private(name: &str, file: &str) -> String {
+    format!("`{name}` is private to {file} (declare it with `our const` to use it here)")
+}
+
 fn symbol_ty(id: &str, sym: &Symbol) -> Result<CarlaType, String> {
     match sym {
         Variable(Some(t), _, _) => Ok((**t).clone()),
@@ -1159,9 +1610,20 @@ fn symbol_ty(id: &str, sym: &Symbol) -> Result<CarlaType, String> {
 }
 
 fn int_literal(v: i128, syms: &Symbols) -> Result<Expr, String> {
-    let ty = builtin(syms, DEFAULT_INT)?;
-    check_fits(v, &ty)?;
-    Ok(Expr::Integer(v, ty))
+    big_literal(Big::from(v), syms)
+}
+
+/// An integer literal is an `int`, or the smallest wide integer that holds it.
+fn big_literal(v: Big, syms: &Symbols) -> Result<Expr, String> {
+    let plain = int_expr(v.clone(), &builtin(syms, DEFAULT_INT)?);
+    if plain.is_ok() {
+        return plain;
+    }
+    let names = wide::INT_SIZES.iter().flat_map(|n| [format!("int{n}"), format!("uint{n}")]);
+    names
+        .filter_map(|name| CarlaType::named(&name, syms))
+        .find_map(|ty| int_expr(v.clone(), &ty).ok())
+        .map_or(plain, Ok)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1184,8 +1646,9 @@ fn int_literal(v: i128, syms: &Symbols) -> Result<Expr, String> {
 /// How hard it is to pass `arg` to a parameter of type `param` without a cast
 /// (`None` = it can't be passed).
 ///   0  exactly the same type
-///   1  integer literal that fits in `param`, or `nil` into a pointer
-///   2  a pointer into the generic pointer (or the generic pointer into a typed one)
+///   1  number literal that fits in `param` (an integer one into an integer, a float one into a
+///      float), or `nil` into a pointer
+///   2  an integer literal into a float; a pointer into the generic pointer (or the generic pointer into a typed one)
 fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
     let got = arg.ty();
 
@@ -1196,6 +1659,13 @@ fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
     match arg {
         Expr::Integer(v, _) if is_int_ty(param) && check_fits(*v, param).is_ok() => {
             return Some(1)
+        }
+        Expr::Big(v, _) if is_int_ty(param) && int_expr(v.clone(), param).is_ok() => return Some(1),
+        Expr::Float(..) if is_float_ty(param) => {
+            return adapt(arg.clone(), param).is_ok().then_some(1);
+        }
+        Expr::Integer(..) | Expr::Big(..) if is_float_ty(param) => {
+            return adapt(arg.clone(), param).is_ok().then_some(2);
         }
         Expr::Nil if is_ptr(param) => return Some(1),
         _ => {}
@@ -1251,6 +1721,23 @@ fn describe_overload(label: &str, ov: &Overload) -> String {
     format!("{label}({}) -> {}", params.join(", "), ov.ret.to_string())
 }
 
+/// The arguments of a function without overloads, which aren't checked: only the ones that are a
+/// float, or go where one is expected. Its bits read as another type would be garbage.
+fn check_floats(label: &str, params: &[CarlaType], args: Vec<Expr>) -> Result<Vec<Expr>, String> {
+    args.into_iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            let Some(param) = params.get(i) else {
+                return Ok(arg);
+            };
+            let adapts = is_float_ty(param) || wide_int(param).is_some();
+            let arg = if adapts { adapt(arg, param)? } else { arg };
+            same_float(&arg.ty(), param).map_err(|e| format!("argument {} of `{label}`: {e}", i + 1))?;
+            Ok(arg)
+        })
+        .collect()
+}
+
 /// Picks the function that a call to `base` really invokes.
 /// `label` is how the user wrote the name (it is only used in error messages).
 /// Returns the symbol to call, its return type and the arguments (integer literals adapted
@@ -1265,8 +1752,19 @@ fn pick_overload(
     let all = syms.overloads_of(base);
 
     match all.len() {
-        0 => return Ok((base.to_string(), ret, args)),
-        1 => return Ok((all[0].symbol.clone(), all[0].ret.clone(), args)),
+        0 => {
+            let params = match syms.lookup(base) {
+                Some(ExternFunction(_, params) | UnfoldFunction(_, params)) => {
+                    Signature::new(params, false).fixed
+                }
+                _ => vec![],
+            };
+            return Ok((base.to_string(), ret, check_floats(label, &params, args)?));
+        }
+        1 => {
+            let args = check_floats(label, &all[0].sig.fixed, args)?;
+            return Ok((all[0].symbol.clone(), all[0].ret.clone(), args));
+        }
         _ => {}
     }
 
@@ -1342,7 +1840,7 @@ fn pick_overload(
 //   * `[]any`: n `string`s with the type name of each value (`int`, `byte*`, `string`, ...) and
 //              n slots of 8 bytes, one per value, in the same order. A pointer or a 64-bit
 //              integer is stored as it is, a smaller integer is widened to 64 bits (sign- or
-//              zero-extended by its own signedness) and anything bigger (a `string`, a tuple)
+//              zero-extended by its own signedness), a float is widened to `float64` and anything bigger (a `string`, a tuple)
 //              is stored as a POINTER to a copy of it. So `list[i]` is at `8 * i`.
 // ---------------------------------------------------------------------------------------------
 
@@ -1532,9 +2030,16 @@ fn any_slot(syms: &Symbols, value: Expr) -> Result<(Expr, CarlaType), String> {
         return Ok((value, ty));
     }
 
-    if is_int_ty(&ty) {
+    let wide = is_wide_float(&ty) || wide_int(&ty).is_some();
+
+    if is_int_ty(&ty) && !wide {
         let wide = reg::int_type(syms, 64, is_signed_int(&ty))?;
-        return Ok((make_cast(value, wide.clone())?, wide));
+        return Ok((make_cast(value, wide.clone(), syms)?, wide));
+    }
+
+    if is_float_ty(&ty) && !wide {
+        let wide = builtin(syms, DEFAULT_FLOAT)?;
+        return Ok((make_cast(value, wide.clone(), syms)?, wide));
     }
 
     let slot = ty.pointer_to();
@@ -1683,7 +2188,8 @@ pub fn starts_with(kind: &TokenKind) -> bool {
             | Integer(_)
             | Hexa(_)
             | Octal(_)
-            | Float(_)
+            | Float(..)
+            | TokenKind::Big(_)
             | Str(_)
             | MathOperator(Minus)
             | Bang
@@ -1817,7 +2323,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err("Expected a type after `as`".into());
         };
         let target = types::parse_path(first, self.syms, self.it)?;
-        make_cast(value, target)
+        make_cast(value, target, self.syms)
     }
 
     /// Postfix:
@@ -1917,13 +2423,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
 
             Integer(i) | Hexa(i) | Octal(i) => int_literal(*i, self.syms),
+            TokenKind::Big(v) => big_literal(v.clone(), self.syms),
             Bool(b) => Ok(Expr::Boolean(*b, builtin(self.syms, DEFAULT_BOOL)?)),
-            Str(s) => Ok(Expr::String(
-                s.clone(),
-                builtin(self.syms, DEFAULT_CSTRZ)?,
-            )),
+            Str(s) => {
+                let text = Expr::String(s.clone(), builtin(self.syms, DEFAULT_CSTRZ)?);
+                Ok(self.joined(text))
+            }
             Nil => Ok(Expr::Nil),
-            Float(_) => Err("Morgana doesn't have a float type yet".into()),
+            Float(v, text) => float_literal(*v, text, 64, &builtin(self.syms, DEFAULT_FLOAT)?),
 
             Identifier(id) => self.identifier(token, id),
 
@@ -2179,8 +2686,32 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self.extended_call(&owner, None, id, false);
         }
 
+        if let Some(value) = self.syms.constant(id) {
+            return Ok(self.joined(value));
+        }
+
         let (name, label) = self.resolve_name(id)?;
         self.named_value(token, &name, &label)
+    }
+
+    /// `"text" end "text"`: a text next to a constant that is also one. (Norn joins the literals.)
+    fn joined(&mut self, value: Expr) -> Expr {
+        let Expr::String(mut text, ty) = value else {
+            return value;
+        };
+        while let Some(Common(token)) = self.it.peek() {
+            let next = match &token.kind {
+                Str(next) => next.clone(),
+                Identifier(id) => match self.syms.constant(id) {
+                    Some(Expr::String(next, _)) => next,
+                    _ => break,
+                },
+                _ => break,
+            };
+            text.push_str(&next);
+            self.it.next();
+        }
+        Expr::String(text, ty)
     }
 
     fn resolve_name(&mut self, id: &str) -> Result<(String, String), String> {
@@ -2201,8 +2732,19 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn named_value(&mut self, token: &Token, name: &str, label: &str) -> Result<Expr, String> {
         let Some(sym) = self.syms.lookup(name) else {
+            if let Some(file) = self.syms.modules.hidden(name) {
+                return Err(private(label, file));
+            }
             return Err(format!("unknown symbol: '{label}'"));
         };
+
+        if let Const(value, file, our) = sym {
+            if !our && *file != self.syms.modules.file() {
+                return Err(private(label, scanner::file_path(*file)));
+            }
+            let value = (**value).clone();
+            return Ok(self.joined(value));
+        }
 
         if matches!(sym, BType(_) | TypeAlias(_)) {
             let owner = self.type_of(token, name, label)?;
@@ -2300,7 +2842,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if let Some(receiver) = receiver {
             let this = self_ref(receiver, by_temp)?;
             let this = match &generic {
-                Some(g) => make_cast(this, g.pointer_to())?,
+                Some(g) => make_cast(this, g.pointer_to(), self.syms)?,
                 None => this,
             };
             args.insert(0, this);
@@ -2336,6 +2878,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             let mut call_args = Vec::new();
             for (arg, param) in args.iter().zip(cf.params.iter()) {
                 let arg_ty = arg.ty();
+                if is_float_ty(&arg_ty) {
+                    return Err(format!(
+                        "`{label}`: a parameter with a concept can't receive a `{}` yet",
+                        arg_ty.to_string()
+                    ));
+                }
                 if let Some(tv) = &param.type_var {
                     if let Some(prev) = bound.get(tv) {
                         if prev.to_string() != arg_ty.to_string() {
@@ -2481,8 +3029,51 @@ pub fn parse(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result<C
     Ok(Compiled::from_expr(expr))
 }
 
-pub fn is_integer(ty: &CarlaType) -> bool {
-    is_int_ty(ty)
+/// The value of a `const`, adapted to its type if it says one.
+pub fn constant_value(
+    syms: &mut Symbols,
+    it: &mut ContextIterator<'_>,
+    ty: Option<&CarlaType>,
+) -> Result<Expr, String> {
+    let value = Parser::new(syms, it).expr(0)?;
+    let Some(ty) = ty else {
+        return Ok(value);
+    };
+
+    let value = adapt(value, ty)?;
+    if value.ty().to_string() != ty.to_string() {
+        return Err(format!(
+            "the value is a `{}`, not a `{}` (no implicit conversion; use `as`)",
+            value.ty().to_string(),
+            ty.to_string()
+        ));
+    }
+    Ok(value)
+}
+
+impl Symbols {
+    /// The value of the constant `id`, seen from here. A local name hides one of the file.
+    pub fn constant(&self, id: &str) -> Option<Expr> {
+        if self.is_local_name(id) {
+            return match self.lookup(id) {
+                Some(Const(value, ..)) => Some((**value).clone()),
+                _ => None,
+            };
+        }
+        self.modules.constant(id).cloned()
+    }
+
+    /// A constant as the size of an array.
+    pub fn constant_size(&self, id: &str) -> Option<i128> {
+        match self.constant(id) {
+            Some(Expr::Integer(v, _)) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+pub fn is_number(ty: &CarlaType) -> bool {
+    is_int_ty(ty) || is_float_ty(ty)
 }
 
 pub fn range_bounds(
@@ -2624,9 +3215,9 @@ pub fn assignment(
 pub fn step(place: &Expr, increment: bool, syms: &Symbols) -> Result<Compiled, String> {
     let ty = place.ty();
 
-    if !is_int_ty(&ty) {
+    if !is_number(&ty) {
         return Err(format!(
-            "can't apply ++/-- to {}: `{}` isn't an integer type",
+            "can't apply ++/-- to {}: `{}` isn't a number",
             place_name(place),
             ty.to_string()
         ));
@@ -2640,7 +3231,8 @@ pub fn step(place: &Expr, increment: bool, syms: &Symbols) -> Result<Compiled, S
     }
 
     let op = if increment { BinOp::Add } else { BinOp::Sub };
-    let value = make_binary(op, place.clone(), Expr::Integer(1, ty), syms)?;
+    let one = adapt(int_literal(1, syms)?, &ty)?;
+    let value = make_binary(op, place.clone(), one, syms)?;
     Ok(Compiled::from_expr(value))
 }
 
@@ -2751,7 +3343,7 @@ pub fn address_value(value: Expr) -> Result<Expr, String> {
 
 /// `ptr as generic_ptr`.
 pub fn generic_ptr_value(ptr: Expr, syms: &Symbols) -> Result<Expr, String> {
-    make_cast(ptr, builtin(syms, "generic_ptr")?)
+    make_cast(ptr, builtin(syms, "generic_ptr")?, syms)
 }
 
 /// `owner.name(args)`, for an extended function without `self` or overloads.

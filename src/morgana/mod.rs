@@ -8,6 +8,7 @@ pub enum MorganaType {
     Tuple(Vec<MorganaType>),
     UInteger(i32),
     Integer(i32),
+    Float(i32),
     Void,
     Ptr,
 }
@@ -20,6 +21,10 @@ impl MorganaType {
 
             MorganaType::Integer(_) => format!("int"),
             MorganaType::UInteger(_) => format!("uint"),
+
+            // only the library `wide` knows that these bits are a float
+            MorganaType::Float(bits @ 65..) => format!("u{bits}"),
+            MorganaType::Float(bits) => format!("f{bits}"),
 
             MorganaType::Void => "void".into(),
             MorganaType::Ptr => "ptr".into(),
@@ -282,6 +287,65 @@ pub fn ir_binary(dst: &str, op: &str, signed: bool, a: &str, b: &str) -> String 
         op.to_string()
     };
     format!("{dst} = {op} {a}, {b}")
+}
+
+/// The operation `op` between two values of type `ty`.
+pub fn ir_operation(dst: &str, op: &str, ty: &MorganaType, a: &str, b: &str) -> String {
+    match ty {
+        MorganaType::Float(_) => format!("{dst} = f{op} {a}, {b}"),
+        _ => {
+            let signed = !matches!(ty, MorganaType::UInteger(_) | MorganaType::Ptr);
+            ir_binary(dst, op, signed, a, b)
+        }
+    }
+}
+
+/// The bits of `v` in a float of `size` bits, rounded to the nearest (ties to even).
+/// A float literal is written like this in the IR.
+pub fn float_bits(v: f64, size: i32) -> u64 {
+    match size {
+        64 => v.to_bits(),
+        32 => (v as f32).to_bits() as u64,
+        _ => half_bits(v) as u64,
+    }
+}
+
+/// `v` after being stored in a float of `size` bits.
+pub fn float_round(v: f64, size: i32) -> f64 {
+    match size {
+        64 => v,
+        32 => v as f32 as f64,
+        _ => {
+            let bits = half_bits(v);
+            let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+            let (exp, frac) = ((bits >> 10 & 0x1f) as i32, (bits & 0x3ff) as f64);
+            match exp {
+                0 => sign * frac * 2f64.powi(-24),
+                31 if frac == 0.0 => sign * f64::INFINITY,
+                31 => f64::NAN,
+                _ => sign * (1024.0 + frac) * 2f64.powi(exp - 25),
+            }
+        }
+    }
+}
+
+fn half_bits(v: f64) -> u16 {
+    let sign = if v.is_sign_negative() { 0x8000 } else { 0 };
+    let a = v.abs();
+
+    if v.is_nan() {
+        return sign | 0x7e00;
+    }
+    if a >= 65520.0 {
+        return sign | 0x7c00; // halfway to 65536, the first that doesn't exist
+    }
+
+    // in units of the last place: below 2^-14 that is always 2^-24
+    let exp = if a < 2f64.powi(-14) { -14 } else { (a.to_bits() >> 52) as i32 - 1023 };
+    let units = (a * 2f64.powi(10 - exp)).round_ties_even() as u16;
+
+    // 1024 units are the implicit bit, and a carry goes to the exponent by itself
+    sign | ((((exp + 14) as u16) << 10) + units)
 }
 
 pub fn ir_extract(dst: &str, ty: &MorganaType, src: &str, index: usize) -> String {

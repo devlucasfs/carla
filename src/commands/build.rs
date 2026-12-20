@@ -2,13 +2,13 @@
 use crate::{command, command_fn, terminal::Command, versions::FIRST_VERSION_EVER};
 
 use std::{
-    cell::RefCell, env, ffi::{CString, c_char}, fs, io::{self, Write}, process::Command as ProcessCommand, sync::mpsc, thread, time::Instant,
+    cell::RefCell, env, ffi::{CString, c_char}, fs, io::{self, Write}, process::Command as ProcessCommand, rc::Rc, sync::mpsc, thread, time::Instant,
 };
 
 use colorize::AnsiColor;
 
 use crate::{
-    cbinds::Runa, compiler::{charsert, codegen::Codegen, nesting, scanner::Scanner, symbols::Symbols, visitor}, utils::{
+    cbinds::Runa, compiler::{charsert, codegen::Codegen, modules::{self, Files}, symbols::Symbols}, utils::{
         compiler_outputs::CompilerOutputs, eva::{Eva, EvaValue}, sys, uuid,
     },
 };
@@ -330,9 +330,6 @@ command_fn!(build(args) {
         }
     }
 
-    let temp_file = format!("output.{}.crl.e", uuid::gen_hex(265));
-    let temp = env::temp_dir().join(temp_file);
-
     println!(
         "{} Starting compilation proccess.",
         "1/2".yellow().bold()
@@ -343,30 +340,23 @@ command_fn!(build(args) {
         unreachable!()
     };
 
-    let status = ProcessCommand::new("norn")
-        .arg(&main)
-        .arg(&temp)
-        .status();
-
-    match status {
-        Ok(status) if status.success() => {}
-        _ => CompilerOutputs::fatal("Norn precompiler failed."),
-    }
-
-    let Ok(scan) = fs::read_to_string(&temp) else {
-        CompilerOutputs::fatal("Can't read the precompiled main file.");
-        unreachable!()
+    let files = match Files::load(&main) {
+        Ok(files) => Rc::new(files),
+        Err(e) => {
+            CompilerOutputs::fatal(e);
+            unreachable!()
+        }
     };
+
+    // Runa has no booleans
+    let floats = files.has_floats() as u8;
+    let has_wide = files.has_wide();
 
     let Some(defines) = constexpr else {
         CompilerOutputs::fatal("Unknown constexpr (defines) file");
         unreachable!()
     };
 
-    let _ = fs::remove_file(&temp);
-
-    let mut scanner = Scanner::new_with_path(scan, main);
-    scanner.read();
     Runa::init(defines);
 
     println!(
@@ -435,8 +425,6 @@ command_fn!(build(args) {
         jobs.len().to_string().b_yellow()
     );
 
-    let contexts = nesting::work(scanner.tokens);
-
     let executable = match env::current_exe() {
         Ok(path) => path,
         Err(_) => {
@@ -463,12 +451,21 @@ command_fn!(build(args) {
         let mut symbols = Symbols::new();
         symbols.push_scope();
 
+        let extensor = match build {
+            Build::Pattern(x) => x.to_string(),
+            Build::Auto => {
+                let (arch, os) = sys::get(build);
+                format!("{arch}-{os}")
+            }
+        };
+        let wide = (has_wide && charsert::int_limit(&extensor) >= 2048) as u8;
+
         let arch_os = match build {
             Build::Pattern(x) => {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os, libc = '{arch}', '{}', '{0}'",
+                    "local arch, os, libc, floats, wide = '{arch}', '{}', '{0}', {floats}, {wide}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
@@ -483,7 +480,7 @@ command_fn!(build(args) {
                 let (arch, os) = sys::get(build);
 
                 Runa::starts(format!(
-                    "local arch, os = '{arch}', '{}'",
+                    "local arch, os, floats, wide = '{arch}', '{}', {floats}, {wide}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
@@ -519,7 +516,7 @@ command_fn!(build(args) {
             );
         }
 
-        let nodes = visitor::work(&contexts, &mut symbols);
+        let nodes = modules::parse(files.clone(), &mut symbols);
 
         let code = Codegen::new(nodes).generate(&mut symbols, None);
 

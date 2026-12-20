@@ -1,13 +1,50 @@
 use std::ffi::{CString, c_char};
 
 use crate::{
-    commands, compiler::{patterns::types::CarlaType, symbols::{Symbol::{BType, TypeAlias}, Symbols}}, morgana::MorganaType::{Integer, Ptr, UInteger, Void},
+    commands, compiler::{patterns::types::CarlaType, wide, symbols::{Symbol::{BType, TypeAlias}, Symbols}}, morgana::MorganaType::{Float, Integer, Ptr, UInteger, Void},
 };
 
 unsafe extern "C" {
     fn __morgana_arch_sz(
         extensor: *mut c_char
     ) -> usize;
+
+    /// Bits of the biggest integer that the target can operate.
+    fn __morgana_int_limit(
+        extensor: *mut c_char
+    ) -> usize;
+}
+
+/// Bits of the biggest integer that `target` can operate.
+pub fn int_limit(target: &str) -> i32 {
+    let extensor = CString::new(target).unwrap();
+    unsafe { __morgana_int_limit(extensor.as_ptr() as *mut c_char) as i32 }
+}
+
+/// The wide types are only the ones that the target of this build can operate. A wide float needs
+/// integers of twice its size.
+fn append_wide(symbols: &mut Symbols) {
+    let limit = int_limit(&commands::build::BUILD_EXTENSOR.with(|t| t.borrow().clone()));
+
+    for bits in wide::INT_SIZES.into_iter().filter(|bits| *bits <= limit) {
+        symbols.push(&format!("int{bits}"), BType(Integer(bits)));
+        symbols.push(&format!("uint{bits}"), BType(UInteger(bits)));
+    }
+    for bits in wide::FLOAT_SIZES.into_iter().filter(|bits| bits * 2 <= limit) {
+        symbols.push(&format!("float{bits}"), BType(Float(bits)));
+    }
+}
+
+/// Why the type `name` doesn't exist, if it is a wide one.
+pub fn missing_wide(name: &str) -> Option<String> {
+    let bits: i32 = name.trim_start_matches(char::is_alphabetic).parse().ok()?;
+    let known = match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
+        "int" | "uint" => wide::INT_SIZES.contains(&bits),
+        "float" => wide::FLOAT_SIZES.contains(&bits),
+        _ => false,
+    };
+    let target = commands::build::BUILD_EXTENSOR.with(|t| t.borrow().clone());
+    known.then(|| format!("`{name}` doesn't exist in `{target}`: the target can't operate integers that big"))
 }
 
 pub fn append(symbols: &mut Symbols) {
@@ -52,6 +89,15 @@ pub fn append(symbols: &mut Symbols) {
     symbols.push("long", BType(Integer(64)));
     symbols.push("ilong", BType(Integer(64)));
     symbols.push("ulong", BType(UInteger(64)));
+
+    symbols.push("float16", BType(Float(16)));
+    symbols.push("half", BType(Float(16)));
+    symbols.push("float32", BType(Float(32)));
+    symbols.push("float", BType(Float(32)));
+    symbols.push("float64", BType(Float(64)));
+    symbols.push("double", BType(Float(64)));
+
+    append_wide(symbols);
 
     // default aliasses
     let mut copy = symbols.clone();

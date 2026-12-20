@@ -40,9 +40,9 @@ pub fn parse(
         _ => return Err(format!("'{id}' isn't a variable, it can't be incremented")),
     };
 
-    if !expressions::is_integer(&ty) {
+    if !expressions::is_number(&ty) {
         return Err(format!(
-            "can't apply ++/-- to `{id}`: `{}` isn't an integer type",
+            "can't apply ++/-- to `{id}`: `{}` isn't a number",
             ty.to_string()
         ));
     }

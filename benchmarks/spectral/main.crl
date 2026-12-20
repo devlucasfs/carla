@@ -1,0 +1,81 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+float64 cell = fn(ulong i, ulong j) {
+    1.0 / .(.(.(i + j) * .(i + j + 1) / 2 + i + 1) as float64)
+}
+
+void times = fn(ulong n, float64* v, float64* out) {
+    let i := 0 as ulong;
+    while i < n {
+        let sum := 0.0;
+        let j := 0 as ulong;
+        while j < n {
+            sum += cell(i, j) * v[j];
+            j++;
+        }
+        out[i] = sum;
+        i++;
+    }
+}
+
+void times_transposed = fn(ulong n, float64* v, float64* out) {
+    let i := 0 as ulong;
+    while i < n {
+        let sum := 0.0;
+        let j := 0 as ulong;
+        while j < n {
+            sum += cell(j, i) * v[j];
+            j++;
+        }
+        out[i] = sum;
+        i++;
+    }
+}
+
+long solve = fn(ulong n) {
+    let u := alloc(n * 8) as float64*;
+    let v := alloc(n * 8) as float64*;
+    let t := alloc(n * 8) as float64*;
+    let i := 0 as ulong;
+    while i < n {
+        u[i] = 1.0;
+        i++;
+    }
+
+    let step := 0;
+    while step < 10 {
+        times(n, u, t);
+        times_transposed(n, t, v);
+        times(n, v, t);
+        times_transposed(n, t, u);
+        step++;
+    }
+
+    let uv := 0.0;
+    let vv := 0.0;
+    i = 0;
+    while i < n {
+        uv += u[i] * v[i];
+        vv += v[i] * v[i];
+        i++;
+    }
+    .(uv / vv * 1e15) as long
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

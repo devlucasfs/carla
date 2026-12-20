@@ -190,7 +190,7 @@ impl CarlaType {
         let mut scan = Scanner::new(data.to_string());
         scan.read();
         let contexts = nesting::work(scan.tokens);
-        let nodes = visitor::work(&contexts, syms);
+        let nodes = visitor::block(&contexts, syms);
 
         let err = format!(
             "{} isn't a valid carla type. You can't make a `from`",
@@ -549,10 +549,10 @@ fn parse_array_body(
 
     // Size
     let size = match &ctx[split + 1..] {
-        [Context::Common(t)] => match t.kind {
-            TokenKind::Integer(i) | TokenKind::Octal(i) | TokenKind::Hexa(i) => i,
-            // `.[int32; N]`: any length
-            Identifier(_) => ANY_DIM,
+        [Context::Common(t)] => match &t.kind {
+            TokenKind::Integer(i) | TokenKind::Octal(i) | TokenKind::Hexa(i) => *i,
+            // `.[int32; size]` with a `const size`, or else `.[int32; N]`: any length
+            Identifier(id) => syms.constant_size(id).unwrap_or(ANY_DIM),
             _ => return Err("Array size must be an Integer or a name (e.g. `N`)".into()),
         },
         _ => return Err("Array size requires exactly one Integer".into()),
@@ -720,7 +720,7 @@ fn parse_base(
     let name = syms.real_name(&name);
 
     let Some(symbol) = syms.lookup(&name) else {
-        return Err(format!("Unknown type: {label}"));
+        return Err(charsert::missing_wide(&label).unwrap_or(format!("Unknown type: {label}")));
     };
 
     if !matches!(symbol, BType(_) | TypeAlias(_)) {
@@ -792,9 +792,12 @@ fn parse_base(
             return Err("Array dimension must contain an Integer".into());
         };
 
-        match size.kind {
-            TokenKind::Octal(i) | TokenKind::Hexa(i) => dimensions.push(i),
-            TokenKind::Integer(i) => dimensions.push(i),
+        match &size.kind {
+            TokenKind::Octal(i) | TokenKind::Hexa(i) => dimensions.push(*i),
+            TokenKind::Integer(i) => dimensions.push(*i),
+            Identifier(id) if syms.constant_size(id).is_some() => {
+                dimensions.extend(syms.constant_size(id));
+            }
             _ => return Err("Array dimension must contain an Integer".into()),
         }
         iterator.next();

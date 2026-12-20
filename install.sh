@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Carla installer
-# Builds cnorn, Morgana, Carla, Norn, Eva, Runa and Samar from source
+# Builds cnorn, Morgana, Norn, Carla, Eva, Runa and Samar from source
 # and installs everything under ~/.carla
 
 set -euo pipefail
@@ -258,7 +258,7 @@ install_carla() {
     success "Carla installed to ${INSTALL_BIN}"
 }
 
-# Norn (Go)
+# Norn (Go, a C shared library). Must come before Carla, which links it.
 install_norn() {
     info "Installing Norn..."
     clone_repo "$REPO_NORN" "norn" || return 1
@@ -281,13 +281,12 @@ install_norn() {
     main_dir=$(dirname "$main_file")
     info "Building Norn from: ${main_dir#"$dir"}"
 
-    if ! run_in "$main_dir" go build -o "${INSTALL_BIN}/norn" .; then
+    if ! run_in "$main_dir" env CGO_ENABLED=1 go build -buildmode=c-shared -o "${dir}/libnorn.so" .; then
         error "Norn build failed - check log: $LOG_FILE"
         return 1
     fi
 
-    chmod +x "${INSTALL_BIN}/norn"
-    success "Norn installed to ${INSTALL_BIN}"
+    install_artifact "$dir" "libnorn.so" "$INSTALL_BIN/" || return 1
 }
 
 # Eva and Runa (Rust libraries)
@@ -366,7 +365,7 @@ verify_installation() {
     local files=(
         "${INSTALL_BIN}/cnorn"
         "${INSTALL_BIN}/carla"
-        "${INSTALL_BIN}/norn"
+        "${INSTALL_BIN}/libnorn.so"
         "${INSTALL_BIN}/libmorgana.so"
         "${INSTALL_BIN}/libeva.so"
         "${INSTALL_BIN}/libruna.so"
@@ -433,8 +432,8 @@ Components (in install order):
   eva      Rust       -> ~/.carla/bin/libeva.so
   runa     Rust       -> ~/.carla/bin/libruna.so
   morgana  perl       -> ~/.carla/bin/libmorgana.so (+ ~/.carla/Basic)
+  norn     Go         -> ~/.carla/bin/libnorn.so
   carla    Rust       -> ~/.carla/bin/carla
-  norn     Go         -> ~/.carla/bin/norn
   std                 -> ~/.carla/libs
 EOF
 }
@@ -485,8 +484,8 @@ EOF
     install_rust_lib "eva"  "$REPO_EVA"   || exit 1   # required by Carla
     install_rust_lib "runa" "$REPO_RUNA"  || exit 1   # reqiored by Carla
     install_morgana                       || exit 1
+    install_norn                          || exit 1   # required by Carla
     install_carla                         || exit 1
-    install_norn                          || exit 1   # required by Carla (runtime)
     install_std                           || exit 1
 
     add_to_path "$INSTALL_BIN"

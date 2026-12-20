@@ -8,7 +8,7 @@ use crate::{
         },
         symbols::{Symbol::{BType, TypeAlias}, Symbols},
     },
-    morgana::MorganaType::{Integer, UInteger},
+    morgana::MorganaType::{Float, Integer, UInteger},
 };
 
 /// `@json(value)` / `@json(pointer)`: the value as JSON, in a new `heap_string` (free it with
@@ -134,7 +134,17 @@ impl Writer<'_> {
             BType(Integer(_) | UInteger(_)) => {
                 let (size, _) = expressions::type_layout(ty)?;
                 let signed = matches!(symbol, BType(Integer(_)));
-                self.leaf(if signed { "json_int" } else { "json_uint" }, offset, Some(size))
+                let name = match (size > 8, signed) {
+                    (false, true) => "json_int",
+                    (false, false) => "json_uint",
+                    (true, true) => "json_wide_int",
+                    (true, false) => "json_wide_uint",
+                };
+                self.leaf(name, offset, Some(size))
+            }
+            BType(Float(_)) => {
+                let (size, _) = expressions::type_layout(ty)?;
+                self.leaf(if size > 8 { "json_wide_float" } else { "json_float" }, offset, Some(size))
             }
             _ => unsupported("which has no JSON form"),
         }
