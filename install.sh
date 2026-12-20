@@ -265,20 +265,18 @@ install_norn() {
 
     local dir="${TEMP_DIR}/norn"
 
-    # The main package may not be at the repo root: pick the shallowest one
-    local main_file
-    main_file=$(grep -rl --include='*.go' '^package main' "$dir" 2>/dev/null \
-        | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -1 | cut -d' ' -f2-)
+    # Build the package that exports the C API that Carla links. Without this check,
+    # an old Norn (an executable) also builds as a library, but an empty one.
+    local api_file
+    api_file=$(grep -rl --include='*.go' '^//export norn_open' "$dir" 2>/dev/null | head -1 || true)
 
-    if [ -z "$main_file" ]; then
-        error "No Go main package found in the Norn repository"
-        info "Repository contents:"
-        ls -la "$dir" >&2
+    if [ -z "$api_file" ]; then
+        error "This Norn has no C API (norn_open): Carla needs the version that builds libnorn.so"
         return 1
     fi
 
     local main_dir
-    main_dir=$(dirname "$main_file")
+    main_dir=$(dirname "$api_file")
     info "Building Norn from: ${main_dir#"$dir"}"
 
     if ! run_in "$main_dir" env CGO_ENABLED=1 go build -buildmode=c-shared -o "${dir}/libnorn.so" .; then
