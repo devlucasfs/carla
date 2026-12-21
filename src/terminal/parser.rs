@@ -9,6 +9,11 @@ pub const DEFAULT_NAMESPACE: &str = "target";
 
 pub const PLATFORM_MARKER: &str = "platform:";
 
+/// Tricks with a value end up in `Args` under `@<name>` (see `trick`).
+pub const TRICK_PREFIX: &str = "@";
+pub const LARCH: &str = "larch";
+pub const LIBC: &str = "libc";
+
 #[derive(Debug, PartialEq)]
 pub enum ParseError {
     NoCommand,
@@ -120,6 +125,33 @@ pub fn parse<'a>(
                 continue;
             }
 
+            // --larch:<arch>-<os>, --larch=<arch>-<os> or --larch <arch>-<os>
+            let larch = key.strip_prefix(LARCH).and_then(|r| r.strip_prefix(':'));
+            if larch.is_some() || key == LARCH {
+                let value = match (larch, inline) {
+                    (Some(v), None) => v.to_string(),
+                    (None, Some(v)) => v,
+                    (None, None) => it
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| ParseError::MissingValue(format!("--{LARCH}")))?,
+                    (Some(_), Some(_)) => return Err(ParseError::UnexpectedValue(format!("--{key}"))),
+                };
+                if value.is_empty() {
+                    return Err(ParseError::MissingValue(format!("--{LARCH}")));
+                }
+                args.push((format!("{TRICK_PREFIX}{LARCH}"), value));
+                continue;
+            }
+
+            if key == LIBC {
+                if inline.is_some() {
+                    return Err(ParseError::UnexpectedValue(format!("--{LIBC}")));
+                }
+                args.push((format!("{TRICK_PREFIX}{LIBC}"), "true".to_string()));
+                continue;
+            }
+
             let flag = find_flag(cmd, key, false)
                 .ok_or_else(|| ParseError::UnknownFlag(format!("--{key}")))?;
             apply(flag, &format!("--{key}"), inline, &mut it, &mut args)?;
@@ -205,6 +237,13 @@ pub fn run(commands: &[Command], argv: &[String]) -> Result<(), ParseError> {
 
     (cmd.function)(args);
     Ok(())
+}
+
+/// The value of a trick (`--larch:...` -> `trick(args, LARCH)`).
+pub fn trick<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
+    args.iter()
+        .find(|(k, _)| k.strip_prefix(TRICK_PREFIX) == Some(name))
+        .map(|(_, v)| v.as_str())
 }
 
 pub fn positionals(args: &Args) -> Vec<&str> {

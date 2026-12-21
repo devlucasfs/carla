@@ -660,13 +660,15 @@ fn is_signed_int(t: &CarlaType) -> bool {
     !is_ptr(t) && matches!(morgana_of(t), Some(MorganaType::Integer(_)))
 }
 
+/// An integer that can hold a pointer: the size of the target's `int` (its pointers: 32 bits on a
+/// microcontroller), or 64 bits, which holds every pointer.
 fn is_word(t: &CarlaType) -> bool {
+    let word = crate::compiler::charsert::word_bits();
     !is_ptr(t)
-        && matches!(
-            morgana_of(t),
-              Some(MorganaType::Integer(64)) | Some(MorganaType::UInteger(64))
-            | Some(MorganaType::Integer(0)) | Some(MorganaType::UInteger(0))
-        )
+        && match morgana_of(t) {
+            Some(MorganaType::Integer(b)) | Some(MorganaType::UInteger(b)) => b == 0 || b == 64 || b == word,
+            _ => false,
+        }
 }
 
 fn check_fn_ref_target(id: &str, ret: &CarlaType) -> Result<(), String> {
@@ -675,7 +677,7 @@ fn check_fn_ref_target(id: &str, ret: &CarlaType) -> Result<(), String> {
     }
     Err(format!(
         "can't take `::{id}`: it returns `{}`, and only functions returning `void`, a pointer or \
-         a 64-bit integer can be turned into a `fn_ref`",
+         an integer of the pointer's size or of 64 bits can be turned into a `fn_ref`",
         ret.to_string()
     ))
 }
@@ -1123,7 +1125,7 @@ fn make_cast(x: Expr, to: CarlaType, syms: &Symbols) -> Result<Expr, String> {
 
     if !cast_allowed(&from, &to) {
         return Err(format!(
-            "can't convert `{from_name}` to `{to_name}` (only number <-> number, pointer <-> pointer and pointer <-> 64-bit integer are allowed)"
+            "can't convert `{from_name}` to `{to_name}` (only number <-> number, pointer <-> pointer and pointer <-> an integer of the pointer's size or of 64 bits are allowed)"
         ));
     }
 
@@ -1250,7 +1252,7 @@ fn points_into_temp(ptr: &Expr) -> bool {
 /// which is what makes consecutive elements line up (and match the `[]T` variadic lists).
 fn elem_size(t: &CarlaType) -> Result<i128, String> {
     if is_ptr(t) {
-        return Ok(8);
+        return Ok(ptr_bytes());
     }
 
     let (size, _) = layout(t).map_err(|e| {
@@ -1302,7 +1304,7 @@ fn make_ptr_offset(op: BinOp, ptr: Expr, off: Expr, syms: &Symbols) -> Result<Ex
     let off_ty = off.ty();
     if !is_word(&off_ty) {
         return Err(format!(
-            "a pointer offset must be a 64-bit integer, found `{}` (use `as`)",
+            "a pointer offset must be an integer of the pointer's size (`int`/`uint`) or of 64 bits, found `{}` (use `as`)",
             off_ty.to_string()
         ));
     }
@@ -1314,6 +1316,11 @@ fn make_ptr_offset(op: BinOp, ptr: Expr, off: Expr, syms: &Symbols) -> Result<Ex
     };
 
     Ok(Expr::Binary(op, Box::new(ptr), Box::new(scaled), pty))
+}
+
+/// Bytes of a pointer of the target: 8, or 4 on a microcontroller (the size of its `int`).
+fn ptr_bytes() -> i128 {
+    (crate::compiler::charsert::word_bits() / 8) as i128
 }
 
 fn align_up(v: i128, a: i128) -> i128 {
@@ -1331,7 +1338,7 @@ fn layout_morgana(m: &MorganaType) -> Result<(i128, i128), String> {
         MorganaType::Integer(b) | MorganaType::UInteger(b) => {
             Err(format!("a {b}-bit integer doesn't have a whole number of bytes"))
         }
-        MorganaType::Ptr => Ok((8, 8)),
+        MorganaType::Ptr => Ok((ptr_bytes(), ptr_bytes())),
         MorganaType::Void => Err("`void` has no size".into()),
         MorganaType::Tuple(items) => {
             let (mut offset, mut max) = (0i128, 1i128);
@@ -1347,7 +1354,7 @@ fn layout_morgana(m: &MorganaType) -> Result<(i128, i128), String> {
 
 fn layout(t: &CarlaType) -> Result<(i128, i128), String> {
     if t.levels > 0 {
-        return Ok((8, 8));
+        return Ok((ptr_bytes(), ptr_bytes()));
     }
 
     let (size, align) = if !t.tuple.is_empty() {
@@ -1613,13 +1620,16 @@ fn int_literal(v: i128, syms: &Symbols) -> Result<Expr, String> {
     big_literal(Big::from(v), syms)
 }
 
-/// An integer literal is an `int`, or the smallest wide integer that holds it.
+/// An integer literal is an `int`, a `long`/`ulong` when `int` is smaller (a 32- or 16-bit
+/// target), or the smallest wide integer that holds it.
 fn big_literal(v: Big, syms: &Symbols) -> Result<Expr, String> {
     let plain = int_expr(v.clone(), &builtin(syms, DEFAULT_INT)?);
     if plain.is_ok() {
         return plain;
     }
-    let names = wide::INT_SIZES.iter().flat_map(|n| [format!("int{n}"), format!("uint{n}")]);
+    let longs = ["long", "ulong"].into_iter().map(String::from);
+    let wides = wide::INT_SIZES.iter().flat_map(|n| [format!("int{n}"), format!("uint{n}")]);
+    let names = longs.chain(wides);
     names
         .filter_map(|name| CarlaType::named(&name, syms))
         .find_map(|ty| int_expr(v.clone(), &ty).ok())
@@ -2025,8 +2035,18 @@ fn pack_any(syms: &Symbols, id: &str, extra: Vec<Expr>) -> Result<Expr, String> 
 /// The 8-byte slot a value takes inside a `[]any` list (see the layout above).
 fn any_slot(syms: &Symbols, value: Expr) -> Result<(Expr, CarlaType), String> {
     let ty = value.ty();
+    let bits64 = |t: &CarlaType| matches!(
+        morgana_of(t),
+        Some(MorganaType::Integer(64)) | Some(MorganaType::UInteger(64))
+    );
 
-    if is_ptr(&ty) || is_word(&ty) {
+    // a pointer of 4 bytes (a microcontroller) is widened to `ulong`: every slot has 8
+    if is_ptr(&ty) && crate::compiler::charsert::word_bits() != 64 {
+        let wide = reg::int_type(syms, 64, false)?;
+        return Ok((make_cast(value, wide.clone(), syms)?, wide));
+    }
+
+    if is_ptr(&ty) || bits64(&ty) {
         return Ok((value, ty));
     }
 

@@ -1,6 +1,4 @@
-const io := @import("stdio");
 @_start
 int main = fn() {
-    io.println("Hello, world");
     0
 }

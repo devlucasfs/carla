@@ -47,6 +47,13 @@ pub fn missing_wide(name: &str) -> Option<String> {
     known.then(|| format!("`{name}` doesn't exist in `{target}`: the target can't operate integers that big"))
 }
 
+/// Bits of the target's `int`, `uint` and pointers (Morgana's `index_sz` of the extensor).
+pub fn word_bits() -> i32 {
+    let target = commands::build::BUILD_EXTENSOR.with(|t| t.borrow().clone());
+    let extensor = CString::new(target.as_str()).unwrap();
+    unsafe { __morgana_arch_sz(extensor.as_ptr() as *mut c_char) as i32 * 8 }
+}
+
 pub fn append(symbols: &mut Symbols) {
     symbols.push_scope();
 

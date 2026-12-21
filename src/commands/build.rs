@@ -7,6 +7,8 @@ use std::{
 
 use colorize::AnsiColor;
 
+use crate::terminal::parser::{trick, LARCH, LIBC};
+
 use crate::{
     cbinds::Runa, compiler::{charsert, codegen::Codegen, modules::{self, Files}, symbols::Symbols}, utils::{
         compiler_outputs::CompilerOutputs, eva::{Eva, EvaValue}, sys, uuid,
@@ -35,7 +37,36 @@ struct BuildResult {
     status: Option<i32>,
     stdout: String,
     stderr: String,
+    logs: Vec<String>,
     elapsed: f64,
+}
+
+/// Samar's `log` lines out of a worker's stderr: they inform, the rest is an error (Samar doesn't
+/// look at the status of the commands, a failing tool is seen in stderr). A log starts with
+/// `LOG: ` and its other lines with 5 spaces (Samar wraps it).
+fn split_logs(stderr: &str) -> (Vec<String>, String) {
+    let mut logs: Vec<String> = Vec::new();
+    let mut rest = String::new();
+    let mut in_log = false;
+
+    for line in stderr.lines() {
+        if let Some(msg) = line.strip_prefix("LOG: ") {
+            logs.push(msg.trim().to_string());
+            in_log = true;
+        } else if in_log && line.starts_with("     ") {
+            let last = logs.last_mut().unwrap();
+            last.push(' ');
+            last.push_str(line.trim());
+        } else if line.trim().is_empty() {
+            in_log = false;
+        } else {
+            in_log = false;
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+
+    (logs, rest)
 }
 
 pub fn morgana_worker_entry() -> bool {
@@ -114,6 +145,66 @@ fn parse_target(s: String) -> Build {
         Build::Auto
     } else {
         pattern_from_string(s)
+    }
+}
+
+/// Microcontrollers of `--larch:<chip>` and their core (Carla's name, as in constexpr.lua). The
+/// rest of each chip (memories, board support) is Morgana's: llvm/asmgen.hpp, `find_chip`.
+const CHIPS: &[(&str, &str)] = &[
+    ("stm32f103", "armv7m"),
+    ("stm32f205", "armv7m"),
+    ("stm32f405", "armv7em"),
+    ("esp32c3", "riscv32"),
+];
+
+/// The machine that the `llvm` target compiles to: the `--larch` trick (`<arch>-<os>` or a chip),
+/// or this one. Morgana checks that LLVM is supported there (llvm/asmgen.hpp, `larch_t`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Larch {
+    pub arch: String,
+    pub os: String,
+    pub chip: Option<String>,
+}
+
+impl Larch {
+    pub fn from_trick(spec: Option<&str>) -> Larch {
+        if let Some(&(chip, core)) = spec.and_then(|s| CHIPS.iter().find(|(c, _)| s.eq_ignore_ascii_case(c))) {
+            return Larch { arch: core.into(), os: "no_os".into(), chip: Some(chip.into()) };
+        }
+
+        let (arch, os) = match spec {
+            None => (env::consts::ARCH, env::consts::OS),
+            Some(s) => s.split_once('-').unwrap_or((s, env::consts::OS)),
+        };
+
+        let arch = match arch {
+            "arm64" => "aarch64",
+            "amd64" => "x86_64",
+            other => other,
+        };
+
+        Larch { arch: arch.into(), os: os.to_lowercase(), chip: None }
+    }
+
+    /// `stm32f405` or `aarch64-linux`: the name Morgana takes after `llvm@`
+    pub fn to_string(&self) -> String {
+        match &self.chip {
+            Some(chip) => chip.clone(),
+            None => format!("{}-{}", self.arch, self.os),
+        }
+    }
+}
+
+/// `llvm`: its larch. `llvm-gnu` is the old name of `llvm`.
+fn llvm_target(build: &Build) -> Result<bool, String> {
+    match build {
+        Build::Pattern(BuildPattern { arch, os }) if arch == "llvm" => match os.as_str() {
+            "" => Ok(true),
+            "gnu" => Err("The `llvm-gnu` target is now just `llvm`: use `-t llvm`, and \
+                         `--larch:<arch>-<os>` to choose the machine it compiles to.".into()),
+            other => Err(format!("Unknown target `llvm-{other}`: use `-t llvm --larch:<arch>-<os>`.")),
+        },
+        _ => Ok(false),
     }
 }
 
@@ -409,6 +500,27 @@ command_fn!(build(args) {
         }
     }
 
+    let larch = Larch::from_trick(trick(&args, LARCH));
+    let use_libc = trick(&args, LIBC).is_some();
+
+    let mut has_llvm = false;
+    for artifact in &artifacts {
+        match llvm_target(&artifact.target) {
+            Ok(is) => has_llvm |= is,
+            Err(e) => {
+                CompilerOutputs::fatal(e);
+                unreachable!()
+            }
+        }
+    }
+
+    if !has_llvm && (trick(&args, LARCH).is_some() || use_libc) {
+        println!(
+            "{} --larch and --libc are for the `llvm` target, which this build doesn't have (try `-t llvm`).",
+            "!".yellow().bold()
+        );
+    }
+
     let jobs: Vec<(Build, String, Vec<Lib>)> = artifacts
         .into_iter()
         .flat_map(|artifact| {
@@ -418,6 +530,17 @@ command_fn!(build(args) {
                 .map(move |format| (target.clone(), format, libs.clone()))
         })
         .collect();
+
+    // `-t` and `-o` make every artifact the same: build each (target, format, libs) once.
+    let mut jobs = jobs;
+    let mut seen = Vec::new();
+    jobs.retain(|job| {
+        if seen.contains(job) {
+            return false;
+        }
+        seen.push(job.clone());
+        true
+    });
 
     println!(
         "{} Building {} artifact job(s)",
@@ -451,49 +574,59 @@ command_fn!(build(args) {
         let mut symbols = Symbols::new();
         symbols.push_scope();
 
-        let extensor = match build {
-            Build::Pattern(x) => x.to_string(),
+        let is_llvm = llvm_target(build).unwrap_or(false);
+
+        // `arch_os`: the folder in target/ and what the user reads; `extensor`: Morgana's name.
+        let (extensor, arch_os) = match build {
+            _ if is_llvm => (format!("llvm@{}", larch.to_string()), format!("llvm-{}", larch.to_string())),
+            Build::Pattern(x) => (x.to_string(), x.to_string()),
             Build::Auto => {
                 let (arch, os) = sys::get(build);
-                format!("{arch}-{os}")
+                (format!("{arch}-{os}"), format!("{arch}-{os}"))
             }
         };
         let wide = (has_wide && charsert::int_limit(&extensor) >= 2048) as u8;
 
-        let arch_os = match build {
+        // Runa: `arch` is the extensor's (llvm), `larch` the machine of llvm (on a chip, its core) and
+        // `chip` the microcontroller ('' elsewhere).
+        match build {
+            _ if is_llvm => {
+                let libc = if larch.os == "linux" && use_libc { "gnu" } else { "none" };
+                Runa::starts(format!(
+                    "local arch, os, libc, larch, chip, floats, wide = 'llvm', '{}', '{libc}', '{}', '{}', {floats}, {wide}",
+                    larch.os, larch.arch, larch.chip.clone().unwrap_or_default()
+                ));
+            }
+
             Build::Pattern(x) => {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os, libc, floats, wide = '{arch}', '{}', '{0}', {floats}, {wide}",
+                    "local arch, os, libc, larch, chip, floats, wide = '{arch}', '{}', '{0}', '', '', {floats}, {wide}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
                         os.clone()
                     }
                 ));
-
-                x.to_string()
             }
 
             Build::Auto => {
                 let (arch, os) = sys::get(build);
 
                 Runa::starts(format!(
-                    "local arch, os, floats, wide = '{arch}', '{}', {floats}, {wide}",
+                    "local arch, os, larch, chip, floats, wide = '{arch}', '{}', '', '', {floats}, {wide}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
                         os.clone()
                     }
                 ));
-
-                format!("{arch}-{os}")
             }
         };
 
         let target_name = arch_os.clone();
-        BUILD_EXTENSOR.with(|t| *t.borrow_mut() = target_name.clone());
+        BUILD_EXTENSOR.with(|t| *t.borrow_mut() = extensor.clone());
 
         charsert::append(&mut symbols);
 
@@ -530,7 +663,7 @@ command_fn!(build(args) {
         }
 
         let owner = owner.clone();
-        let target_name = target_name.clone();
+        let extensor = extensor.clone();
         let output_format = output_format.clone();
         let worker = executable.clone();
         let build_target = build_target.clone();
@@ -542,12 +675,13 @@ command_fn!(build(args) {
             .collect::<Vec<_>>()
             .join(",");
 
-        let extra = {
-            if let Some(m) = &mcu {
-                m.clone()
-            } else {
-                "".into()
-            }
+        // llvm: `;`-separated keys (llvm/asmgen.hpp, `extra_key`); the others: the board.
+        let extra = if is_llvm {
+            format!("libc={}", if use_libc { "auto" } else { "off" })
+        } else if let Some(m) = &mcu {
+            m.clone()
+        } else {
+            "".into()
         };
 
         owners.push(owner.clone());
@@ -570,7 +704,7 @@ command_fn!(build(args) {
                 .arg("--morgana-worker")
                 .arg(&morgana_temp)
                 .arg(&build_target)
-                .arg(&target_name)
+                .arg(&extensor)
                 .arg(&sake)
                 .arg(&extra)
                 .arg(&output_format)
@@ -590,6 +724,7 @@ command_fn!(build(args) {
                     let stderr = String::from_utf8_lossy(
                         &output.stderr
                     ).into_owned();
+                    let (logs, stderr) = split_logs(&stderr);
 
                     let status = output.status.code();
                     let success = status == Some(0) && stderr.is_empty();
@@ -600,6 +735,7 @@ command_fn!(build(args) {
                         status,
                         stdout,
                         stderr,
+                        logs,
                         elapsed,
                     }
                 }
@@ -612,6 +748,7 @@ command_fn!(build(args) {
                     stderr: format!(
                         "Failed to start Morgana worker: {error}"
                     ),
+                    logs: Vec::new(),
                     elapsed,
                 },
             };
@@ -624,6 +761,7 @@ command_fn!(build(args) {
 
     let mut completed = vec![false; total];
     let mut failed = Vec::new();
+    let mut logs: Vec<(String, String)> = Vec::new();
 
     while let Ok((index, result)) = rx.recv() {
         completed[index] = true;
@@ -652,6 +790,10 @@ command_fn!(build(args) {
 
         let _ = io::stdout().flush();
 
+        for log in &result.logs {
+            logs.push((result.owner.clone(), log.clone()));
+        }
+
         if !result.success {
             failed.push(result);
         }
@@ -679,6 +821,7 @@ command_fn!(build(args) {
                 status: None,
                 stdout: String::new(),
                 stderr: "Build thread panicked.".to_string(),
+                logs: Vec::new(),
                 elapsed: 0.0,
             });
         }
@@ -690,6 +833,10 @@ command_fn!(build(args) {
         "Total compilation time: {}",
         format!("{:.3}s", total_elapsed).b_green()
     );
+
+    for (owner, log) in &logs {
+        println!("{} {}  {}", "samar".b_magenta().bold(), owner, log.clone().grey().bold());
+    }
 
     Runa::deinit();
 
