@@ -148,28 +148,61 @@ fn parse_target(s: String) -> Build {
     }
 }
 
-/// Microcontrollers of `--larch:<chip>` and their core (Carla's name, as in constexpr.lua). The
-/// rest of each chip (memories, board support) is Morgana's: llvm/asmgen.hpp, `find_chip`.
+/// Microcontrollers of `--larch:<chip>` and their core (a core of `core_arch`). The rest of each
+/// chip (memories, board support) is Morgana's: llvm/asmgen.hpp, `find_chip`.
 const CHIPS: &[(&str, &str)] = &[
     ("stm32f103", "armv7m"),
     ("stm32f205", "armv7m"),
-    ("stm32f405", "armv7em"),
-    ("esp32c3", "riscv32"),
+    ("stm32f405", "armv7em+fp"),
+    ("esp32c3", "riscv32imc"),
 ];
 
-/// The machine that the `llvm` target compiles to: the `--larch` trick (`<arch>-<os>` or a chip),
-/// or this one. Morgana checks that LLVM is supported there (llvm/asmgen.hpp, `larch_t`).
+/// A bare-metal core of `--larch:<core>` (`<arch>[+<ext>...]`, the same for every vendor):
+/// Carla's name of its arch, as in constexpr.lua (`armv7em+fp` -> armv7em, `armv8m.main+dsp` ->
+/// armv8m, `riscv32imc` -> riscv32). Morgana checks the extensions (llvm/asmgen.hpp, `core_t`).
+fn core_arch(spec: &str) -> Option<&'static str> {
+    let base = spec.split('+').next().unwrap_or(spec);
+    match base {
+        "armv6m" => Some("armv6m"),
+        "armv7m" => Some("armv7m"),
+        "armv7em" => Some("armv7em"),
+        "armv8m.base" | "armv8m.main" => Some("armv8m"),
+        b if b.starts_with("riscv32e") => Some("riscv32e"),
+        b if b.starts_with("riscv32") => Some("riscv32"),
+        _ => None,
+    }
+}
+
+/// The machine that the `llvm` target compiles to: the `--larch` trick (`<arch>-<os>`, a core or a
+/// chip), or this one. Morgana checks that LLVM is supported there (llvm/asmgen.hpp, `larch_t`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Larch {
+    /// on a core or a chip, the arch of its core
     pub arch: String,
     pub os: String,
+    /// a core or a chip: the name Morgana takes after `llvm@`
+    pub machine: Option<String>,
     pub chip: Option<String>,
 }
 
 impl Larch {
     pub fn from_trick(spec: Option<&str>) -> Larch {
         if let Some(&(chip, core)) = spec.and_then(|s| CHIPS.iter().find(|(c, _)| s.eq_ignore_ascii_case(c))) {
-            return Larch { arch: core.into(), os: "no_os".into(), chip: Some(chip.into()) };
+            return Larch {
+                arch: core_arch(core).unwrap_or_default().into(),
+                os: "no_os".into(),
+                machine: Some(chip.into()),
+                chip: Some(chip.into()),
+            };
+        }
+
+        // a core, maybe with its os written (`armv7em+fp-none`)
+        if let Some(s) = spec {
+            let s = s.to_ascii_lowercase();
+            let core = s.strip_suffix("-none").or_else(|| s.strip_suffix("-no_os")).unwrap_or(&s);
+            if let Some(arch) = core_arch(core) {
+                return Larch { arch: arch.into(), os: "no_os".into(), machine: Some(core.into()), chip: None };
+            }
         }
 
         let (arch, os) = match spec {
@@ -183,13 +216,13 @@ impl Larch {
             other => other,
         };
 
-        Larch { arch: arch.into(), os: os.to_lowercase(), chip: None }
+        Larch { arch: arch.into(), os: os.to_lowercase(), machine: None, chip: None }
     }
 
-    /// `stm32f405` or `aarch64-linux`: the name Morgana takes after `llvm@`
+    /// `stm32f405`, `armv7em+fp` or `aarch64-linux`: the name Morgana takes after `llvm@`
     pub fn to_string(&self) -> String {
-        match &self.chip {
-            Some(chip) => chip.clone(),
+        match &self.machine {
+            Some(machine) => machine.clone(),
             None => format!("{}-{}", self.arch, self.os),
         }
     }
@@ -587,8 +620,8 @@ command_fn!(build(args) {
         };
         let wide = (has_wide && charsert::int_limit(&extensor) >= 2048) as u8;
 
-        // Runa: `arch` is the extensor's (llvm), `larch` the machine of llvm (on a chip, its core) and
-        // `chip` the microcontroller ('' elsewhere).
+        // Runa: `arch` is the extensor's (llvm), `larch` the machine of llvm (on a core or a chip, the
+        // arch of the core) and `chip` the microcontroller ('' elsewhere, a bare core included).
         match build {
             _ if is_llvm => {
                 let libc = if larch.os == "linux" && use_libc { "gnu" } else { "none" };
