@@ -550,7 +550,10 @@ fn parse_array_body(
     // Size
     let size = match &ctx[split + 1..] {
         [Context::Common(t)] => match &t.kind {
-            TokenKind::Integer(i) | TokenKind::Octal(i) | TokenKind::Hexa(i) => *i,
+            TokenKind::Integer(i)
+            | TokenKind::Octal(i)
+            | TokenKind::Hexa(i)
+            | TokenKind::BinaryLiteral(i, _) => *i,
             // `.[int32; size]` with a `const size`, or else `.[int32; N]`: any length
             Identifier(id) => syms.constant_size(id).unwrap_or(ANY_DIM),
             _ => return Err("Array size must be an Integer or a name (e.g. `N`)".into()),
@@ -793,7 +796,9 @@ fn parse_base(
         };
 
         match &size.kind {
-            TokenKind::Octal(i) | TokenKind::Hexa(i) => dimensions.push(*i),
+            TokenKind::Octal(i) | TokenKind::Hexa(i) | TokenKind::BinaryLiteral(i, _) => {
+                dimensions.push(*i)
+            }
             TokenKind::Integer(i) => dimensions.push(*i),
             Identifier(id) if syms.constant_size(id).is_some() => {
                 dimensions.extend(syms.constant_size(id));

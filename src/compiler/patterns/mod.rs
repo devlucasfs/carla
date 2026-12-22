@@ -249,7 +249,7 @@ fn statement(
         }
     }
 
-    if matches!(token.kind, Identifier(_)) && assign::follows(iterator) {
+    if assign::starts(&token.kind) && assign::follows(iterator) {
         try_pattern!(
             iterator,
             errors,

@@ -24,7 +24,10 @@ use crate::{
         patterns::types::CarlaType,
         scanner::{
             BinOP::{IterConcat, IterConcatEq},
-            TokenKind::{self, BinaryOperator, Comma, Hexa, Identifier, Integer},
+            Keywords,
+            TokenKind::{
+                self, BinaryLiteral, BinaryOperator, Comma, Hexa, Identifier, Integer, Keyword, Octal,
+            },
         },
         symbols::Symbols,
     },
@@ -148,6 +151,14 @@ fn to_u32(n: i128, what: &str) -> Result<u32, String> {
         .map_err(|_| format!("{what} must be a non-negative number that fits in 32 bits, found {n}"))
 }
 
+/// A number in any base: `32`, `0x20`, `0o40` or `0b100000`.
+fn number(kind: &TokenKind) -> Option<i128> {
+    match kind {
+        Integer(n) | Hexa(n) | Octal(n) | BinaryLiteral(n, _) => Some(*n),
+        _ => None,
+    }
+}
+
 fn to_name(target: &[&TokenKind], kind: &str) -> Result<String, String> {
     match target {
         [Identifier(n)] => Ok(n.clone()),
@@ -157,8 +168,11 @@ fn to_name(target: &[&TokenKind], kind: &str) -> Result<String, String> {
 
 fn to_addr(target: &[&TokenKind], kind: &str) -> Result<u64, String> {
     match target {
-        [Hexa(a)] => u64::try_from(*a).map_err(|_| format!("invalid {kind} address: {a:#x}")),
         [Integer(a)] => u64::try_from(*a).map_err(|_| format!("invalid {kind} address: {a}")),
+        [n] if number(n).is_some() => {
+            let a = number(n).unwrap_or_default();
+            u64::try_from(a).map_err(|_| format!("invalid {kind} address: {a:#x}"))
+        }
         _ => Err(format!("`{kind}` expects an address (e.g. `{kind}, 0x25`)")),
     }
 }
@@ -168,6 +182,8 @@ pub fn parse_args(toks: &[&TokenKind]) -> Result<Raw, String> {
 
     let kind = match segments[0] {
         [Identifier(k)] => k.as_str(),
+        // `reg` is also the keyword that opens `reg[...]`
+        [Keyword(Keywords::Reg)] => "reg",
         [] => return Err("it is empty: ".to_string() + SYNTAX),
         _ => {
             return Err(format!(
@@ -199,14 +215,15 @@ pub fn parse_args(toks: &[&TokenKind]) -> Result<Raw, String> {
 
     for seg in segments.iter().skip(2) {
         match seg {
-            [Integer(n)] => {
+            [n] if number(n).is_some() => {
+                let n = number(n).unwrap_or_default();
                 if range.is_some() {
                     return Err("the size and the lane must come before the slice (`vreg, xmm0, 128, u32, 2, 0..8`)".into());
                 }
                 if bits.is_none() {
-                    bits = Some(to_u32(*n, "the size")?);
+                    bits = Some(to_u32(n, "the size")?);
                 } else if elem.is_some() && lane.is_none() {
-                    lane = Some(to_u32(*n, "the lane index")?);
+                    lane = Some(to_u32(n, "the lane index")?);
                 } else if elem.is_some() {
                     return Err("the lane index was given twice".into());
                 } else {
@@ -242,15 +259,18 @@ pub fn parse_args(toks: &[&TokenKind]) -> Result<Raw, String> {
                 }
             }
 
-            [Integer(lo), BinaryOperator(op), Integer(hi)]
-                if matches!(op, IterConcat | IterConcatEq) =>
+            [lo, BinaryOperator(op), hi]
+                if matches!(op, IterConcat | IterConcatEq)
+                    && number(lo).is_some()
+                    && number(hi).is_some() =>
             {
+                let (lo, hi) = (number(lo).unwrap_or_default(), number(hi).unwrap_or_default());
                 if range.is_some() {
                     return Err("only one slice (`lo..hi`) is allowed".into());
                 }
                 range = Some((
-                    to_u32(*lo, "the first bit of a slice")?,
-                    to_u32(*hi, "the last bit of a slice")?,
+                    to_u32(lo, "the first bit of a slice")?,
+                    to_u32(hi, "the last bit of a slice")?,
                     matches!(op, IterConcatEq),
                 ));
             }

@@ -2207,6 +2207,7 @@ pub fn starts_with(kind: &TokenKind) -> bool {
             | And
             | Integer(_)
             | Hexa(_)
+            | TokenKind::BinaryLiteral(..)
             | Octal(_)
             | Float(..)
             | TokenKind::Big(_)
@@ -2442,7 +2443,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.constructor(ty)
             }
 
-            Integer(i) | Hexa(i) | Octal(i) => int_literal(*i, self.syms),
+            Integer(i) | Hexa(i) | Octal(i) | TokenKind::BinaryLiteral(i, _) => {
+                int_literal(*i, self.syms)
+            }
             TokenKind::Big(v) => big_literal(v.clone(), self.syms),
             Bool(b) => Ok(Expr::Boolean(*b, builtin(self.syms, DEFAULT_BOOL)?)),
             Str(s) => {

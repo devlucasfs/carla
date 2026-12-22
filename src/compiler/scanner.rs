@@ -352,8 +352,18 @@ impl Scanner {
                 && second == b'b'
                 && matches!(self.bytes.get(i + 2), Some(b'0' | b'1'));
 
+            // `-0b11`, `-0x3`, `-0o7`: the minus is its own token, only `-3` is a single one
+            let negative_number = ch == b'-'
+                && second.is_ascii_digit()
+                && !(second == b'0'
+                    && match self.bytes.get(i + 2) {
+                        Some(b'x' | b'o') => true,
+                        Some(b'b') => matches!(self.bytes.get(i + 3), Some(b'0' | b'1')),
+                        _ => false,
+                    });
+
             if (ch.is_ascii_digit() && !(second == b'x' || second == b'o' || binary_prefix))
-                || ch == b'-' && second.is_ascii_digit()
+                || negative_number
             {
                 i += 1;
                 let mut number = String::from(char::from(ch));
@@ -410,7 +420,7 @@ impl Scanner {
                     continue;
                 }
 
-                b'-' if second.is_ascii_digit() => {
+                b'-' if negative_number => {
                     i += 1;
                     let mut number = String::from("-");
                     while self.bytes[i].is_ascii_digit() {

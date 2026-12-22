@@ -1186,7 +1186,7 @@ These are current gaps in the alpha, not design decisions:
 - **Arrays inside tuples** (`|.[int; 2], int|`) can be measured, but not built.
 - **`@field(&p, ...)`** only works for the first member. Keep the pointer in a variable, or receive it as a parameter.
 - **Tuple types written inline in a builtin**, as in `@sizeof(|int, byte|)`, are split at the comma. Name the type with `using` first.
-- **Registers:** `reg[reg, ...]` and assignments to `reg[...]` are currently rejected by the compiler.
+- **Bit slices** (`reg[mem, 0x2000, 32, 0..3]`) are only set with `=` and a binary literal (`= 0b01`), and read with `.*`.
 - **Comparisons inside a returned tuple** (`x, x > 2`) fail to build. Return `true` / `false` from an `if` instead.
 - **Floating point** works on x86_64 and through LLVM, not on AVR or Xtensa. `float16` needs a processor with F16C. Concepts don't accept floats yet, and there is no math library: declare the functions of the C one with `extern` and build with `-l shared:m`.
 - **Numbers of more than 64 bits** are passed by reference, so they can't be arguments of a C function. On Windows they haven't been tested yet.

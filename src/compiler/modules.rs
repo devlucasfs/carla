@@ -279,7 +279,10 @@ impl Files {
             .collect();
         self.mentions(&WIDE_LIBS, &|t| match t {
             TokenKind::Big(_) => true,
-            TokenKind::Integer(v) | TokenKind::Hexa(v) | TokenKind::Octal(v) => {
+            TokenKind::Integer(v)
+            | TokenKind::Hexa(v)
+            | TokenKind::Octal(v)
+            | TokenKind::BinaryLiteral(v, _) => {
                 i64::try_from(*v).is_err()
             }
             Identifier(id) => names.contains(id),

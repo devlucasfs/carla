@@ -138,6 +138,25 @@ impl<'a> MorganaExpr<'a> {
         self.out.push('\n');
     }
 
+    /// Reads a location (`reg[...]` or its alias) into a new temporary of type `ty`. Morgana reads
+    /// it without a sign, so a signed one is converted: `>>`, `<` and `pack` look at the type.
+    fn read_location(&mut self, loc: &Loc, slice: Option<&Slice>, ty: &CarlaType) -> String {
+        let read = self.fresh();
+        self.line(match slice {
+            Some(slice) => loc.ir_get(&read, slice),
+            None => loc.ir_load(&read),
+        });
+
+        let ty = ty.to_morgana();
+        if !matches!(ty, MorganaType::Integer(_)) {
+            return read;
+        }
+
+        let t = self.fresh();
+        self.line(format!("{t} = cast {} {read}", ty.to_string()));
+        t
+    }
+
     fn as_name(&mut self, v: &str, ty: &CarlaType) -> String {
         if !is_literal(v) {
             return v.to_string();
@@ -275,9 +294,7 @@ impl<'a> MorganaExpr<'a> {
             // o vínculo de um `let x := reg[...]` (alias) ou uma leitura de verdade.
             StepOp::RegRead(r) => {
                 let start = self.out.len();
-                let t = self.fresh();
-
-                self.line(r.ir_load(&t));
+                let t = self.read_location(r, None, &s.ty);
 
                 self.register_steps
                     .insert(s.id, (r.clone(), None, start));
@@ -287,9 +304,7 @@ impl<'a> MorganaExpr<'a> {
 
             StepOp::RegSliceRead(r, slice) => {
                 let start = self.out.len();
-                let t = self.fresh();
-
-                self.line(r.ir_get(&t, slice));
+                let t = self.read_location(r, Some(slice), &s.ty);
 
                 self.register_steps
                     .insert(s.id, (r.clone(), Some(*slice), start));
@@ -509,17 +524,14 @@ impl<'a> MorganaExpr<'a> {
                     _ => todo!(),
                 };
 
-                let t = self.fresh();
-
                 if let Some((reg, slice)) = self.registers.get(name).cloned() {
                     reg.check_load()?;
-                    match slice {
-                        Some(slice) => self.line(reg.ir_get(&t, &slice)),
-                        None => self.line(reg.ir_load(&t)),
-                    }
-                } else {
-                    self.line(format!("{t} = load {name}"));
+                    let t = self.read_location(&reg, slice.as_ref(), &ty);
+                    return Ok((t, ty));
                 }
+
+                let t = self.fresh();
+                self.line(format!("{t} = load {name}"));
 
                 Ok((t, ty))
             }
@@ -765,10 +777,8 @@ impl Codegen {
                     let is_register = if let Some((reg, slice, start)) =
                         result_register
                     {
-                        if let Some(relative_end) = out[start..].find('\n') {
-                            let end = start + relative_end + 1;
-                            out.replace_range(start..end, "");
-                        }
+                        // the read is the last step: an alias doesn't read anything
+                        out.truncate(start);
 
                         self.registers.insert(
                             decl.identifier.clone(),
