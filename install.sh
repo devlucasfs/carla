@@ -33,6 +33,11 @@ REPO_RUNA="https://github.com/devlucasfs/runa.git"
 REPO_SAMAR="https://github.com/devlucasfs/samar.git"
 REPO_STD="https://github.com/Carla-repos/carla-std.git"
 
+# Branches of Morgana and Samar that have what this Carla uses (--larch, microcontrollers). When one
+# is gone from the repository (merged), its default branch is used.
+BRANCH_MORGANA="${MORGANA_BRANCH:-windows-build}"
+BRANCH_SAMAR="${SAMAR_BRANCH:-windows-build}"
+
 TEMP_DIR=""
 
 # ----------------------------------------------------------------------
@@ -162,12 +167,28 @@ add_to_path() {
 # ----------------------------------------------------------------------
 #  HELPERS
 # ----------------------------------------------------------------------
+# clone_repo <url> <name> [branch]
 clone_repo() {
     local url="$1"
     local name="$2"
+    local branch="${3:-}"
+    local args=(--depth 1)
 
-    info "Cloning ${name}..."
-    if ! git clone --depth 1 "$url" "${TEMP_DIR}/${name}" >>"$LOG_FILE" 2>&1; then
+    if [ -n "$branch" ]; then
+        # ls-remote --exit-code: 2 is "no such branch"; anything else is a real failure (network...)
+        local status=0
+        git ls-remote --exit-code --heads "$url" "refs/heads/${branch}" >>"$LOG_FILE" 2>&1 || status=$?
+        case "$status" in
+            0) args+=(--branch "$branch") ;;
+            2) warning "${name} has no branch ${branch}: using its default branch"
+               branch="" ;;
+            *) error "Failed to reach ${name} (${url})"
+               return 1 ;;
+        esac
+    fi
+
+    info "Cloning ${name}${branch:+ (${branch})}..."
+    if ! git clone "${args[@]}" "$url" "${TEMP_DIR}/${name}" >>"$LOG_FILE" 2>&1; then
         error "Failed to clone ${name} (${url})"
         return 1
     fi
@@ -224,7 +245,7 @@ install_cnorn() {
 # Morgana (perl build.pl -> bin/libmorgana.so) + Sake config
 install_morgana() {
     info "Installing Morgana..."
-    clone_repo "$REPO_MORGANA" "morgana" || return 1
+    clone_repo "$REPO_MORGANA" "morgana" "$BRANCH_MORGANA" || return 1
 
     local dir="${TEMP_DIR}/morgana"
     if ! run_in "$dir" perl build.pl; then
@@ -332,7 +353,7 @@ install_rust_lib() {
 # Samar (perl build.pl, same scheme as Morgana). Needs libeva.so in ~/.carla/bin.
 install_samar() {
     info "Installing Samar..."
-    clone_repo "$REPO_SAMAR" "samar" || return 1
+    clone_repo "$REPO_SAMAR" "samar" "$BRANCH_SAMAR" || return 1
 
     local dir="${TEMP_DIR}/samar"
     if ! run_in "$dir" perl build.pl; then
@@ -394,6 +415,46 @@ verify_installation() {
     fi
 }
 
+# The `llvm` target needs tools of the system, and Carla, Morgana and Samar of matching versions.
+# Neither stops the installation: the native target works without them.
+verify_llvm() {
+    local IFS=' '      # the lists of the messages, in one line
+    local tool missing=()
+    for tool in opt llc llvm-ar llvm-objcopy ld.lld; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    done
+
+    if [ ${#missing[@]} -gt 0 ]; then
+        warning "The llvm target needs: ${missing[*]} (packages llvm and lld)"
+        return 0
+    fi
+
+    local chip=true
+    if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
+        chip=false
+        warning "arm-none-eabi-gcc not found: programs for STM32 won't link without its libgcc"
+        case "$(detect_package_manager)" in
+            apt)     info "  sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi" ;;
+            dnf|yum) info "  sudo dnf install arm-none-eabi-gcc-cs arm-none-eabi-newlib" ;;
+            pacman)  info "  sudo pacman -S arm-none-eabi-gcc arm-none-eabi-newlib" ;;
+            brew)    info "  brew install --cask gcc-arm-embedded" ;;
+            *)       info "  Install the GNU Arm toolchain, or point MORGANA_RTLIB to a runtime library" ;;
+        esac
+    fi
+
+    # a new project, for the chip of `carla help` (or only its core, which needs no libgcc)
+    local dir="${TEMP_DIR}/check-llvm"
+    local args=(-t llvm --larch:stm32f405)
+    [ "$chip" = true ] || args=(-t llvm --larch:armv7em+fp -o static-archive)
+
+    mkdir -p "$dir"
+    if run_in "$dir" "${INSTALL_BIN}/carla" init && run_in "$dir" "${INSTALL_BIN}/carla" build "${args[@]}"; then
+        success "✓ carla build ${args[*]}"
+    else
+        warning "✗ carla build ${args[*]} failed - check log: $LOG_FILE"
+    fi
+}
+
 # ----------------------------------------------------------------------
 #  PROMPTS
 # ----------------------------------------------------------------------
@@ -423,6 +484,13 @@ Builds and installs the Carla toolchain into ${INSTALL_BASE}.
 
 Required tools:
   git, gcc, g++, rust/cargo, golang, ocaml (ocamlc), perl
+
+Optional tools:
+  llvm, lld            the llvm target (--larch)
+  arm-none-eabi-gcc    programs for STM32 (--larch:stm32f405)
+
+Environment:
+  MORGANA_BRANCH, SAMAR_BRANCH   branches to build (now: ${BRANCH_MORGANA}, ${BRANCH_SAMAR})
 
 Components (in install order):
   cnorn    OCaml      -> ~/.carla/bin/cnorn
@@ -488,6 +556,7 @@ EOF
 
     add_to_path "$INSTALL_BIN"
     verify_installation
+    verify_llvm
 
     echo
     success "🎉 Installation completed successfully!"
