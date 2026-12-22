@@ -1,4 +1,57 @@
+const io := @import("stdio");
+
+-- Runa decides at compile time which block exists, from --larch
+void banner = fn() {
+    constexpr(runa: os == NO_OS)
+    {   io.println("Carla on bare metal: no OS, no libc, just a UART"); }
+
+    constexpr(runa: os ~= NO_OS)
+    {   io.println("Carla on an OS: a static binary, no libc"); }
+
+    io.printf("int = % bits, pointers = % bits\n\n", sizeof(int) * 8, sizeof(byte*) * 8);
+}
+
+int escape = fn(float32 cx, float32 cy) {
+    let x := 0 as float32;
+    let y := 0 as float32;
+    let n := 0;
+    while n < 40 {
+        let xx := x * x;
+        let yy := y * y;
+        if xx + yy > .(4 as float32) { return n; }
+        y = .(2 as float32) * x * y + cy;
+        x = xx - yy + cx;
+        n++;
+    }
+    n
+}
+
+void mandelbrot = fn(int w, int h) {
+    let palette := " .:-=+*#%@";
+    let line := .[byte; 128] {::};      -- only reserves the space
+    let row := 0;
+    while row < h {
+        let cy := .(row as float32) * .(2.4 as float32) / .(h as float32) - .(1.2 as float32);
+        let col := 0;
+        while col < w {
+            let cx := .(col as float32) * .(3.0 as float32) / .(w as float32) - .(2.1 as float32);
+            line[col] = palette[escape(cx, cy) * 9 / 40];
+            col++;
+        }
+        line[w] = 10 as byte;
+        write(1, &line as byte*, .(w + 1) as uint);
+        row++;
+    }
+}
+
 @_start
 int main = fn() {
+    banner();
+    mandelbrot(64, 22);
+
+    let big := .(1 as uint256) << 200;
+    io.printf("\n2^200 + 1 = %\n", big + 1);
+    float64 third = .(1 as float64) / 3;
+    io.printf("1/3 = %\n", third);
     0
 }

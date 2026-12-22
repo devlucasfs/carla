@@ -131,7 +131,7 @@ fn pattern_from_string(s: String) -> Build {
         let (arch, os) = s.rsplit_once('-').unwrap();
         return Build::Pattern(BuildPattern {
             arch: arch.into(),
-            os: os.into(),
+            os: sys::os_name(os).into(),
         });
     }
 
