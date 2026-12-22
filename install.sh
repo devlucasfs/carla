@@ -33,11 +33,6 @@ REPO_RUNA="https://github.com/devlucasfs/runa.git"
 REPO_SAMAR="https://github.com/devlucasfs/samar.git"
 REPO_STD="https://github.com/Carla-repos/carla-std.git"
 
-# Branches of Morgana and Samar that have what this Carla uses (--larch, microcontrollers). When one
-# is gone from the repository (merged), its default branch is used.
-BRANCH_MORGANA="${MORGANA_BRANCH:-windows-build}"
-BRANCH_SAMAR="${SAMAR_BRANCH:-windows-build}"
-
 TEMP_DIR=""
 
 # ----------------------------------------------------------------------
@@ -167,28 +162,12 @@ add_to_path() {
 # ----------------------------------------------------------------------
 #  HELPERS
 # ----------------------------------------------------------------------
-# clone_repo <url> <name> [branch]
 clone_repo() {
     local url="$1"
     local name="$2"
-    local branch="${3:-}"
-    local args=(--depth 1)
 
-    if [ -n "$branch" ]; then
-        # ls-remote --exit-code: 2 is "no such branch"; anything else is a real failure (network...)
-        local status=0
-        git ls-remote --exit-code --heads "$url" "refs/heads/${branch}" >>"$LOG_FILE" 2>&1 || status=$?
-        case "$status" in
-            0) args+=(--branch "$branch") ;;
-            2) warning "${name} has no branch ${branch}: using its default branch"
-               branch="" ;;
-            *) error "Failed to reach ${name} (${url})"
-               return 1 ;;
-        esac
-    fi
-
-    info "Cloning ${name}${branch:+ (${branch})}..."
-    if ! git clone "${args[@]}" "$url" "${TEMP_DIR}/${name}" >>"$LOG_FILE" 2>&1; then
+    info "Cloning ${name}..."
+    if ! git clone --depth 1 "$url" "${TEMP_DIR}/${name}" >>"$LOG_FILE" 2>&1; then
         error "Failed to clone ${name} (${url})"
         return 1
     fi
@@ -245,7 +224,7 @@ install_cnorn() {
 # Morgana (perl build.pl -> bin/libmorgana.so) + Sake config
 install_morgana() {
     info "Installing Morgana..."
-    clone_repo "$REPO_MORGANA" "morgana" "$BRANCH_MORGANA" || return 1
+    clone_repo "$REPO_MORGANA" "morgana" || return 1
 
     local dir="${TEMP_DIR}/morgana"
     if ! run_in "$dir" perl build.pl; then
@@ -353,7 +332,7 @@ install_rust_lib() {
 # Samar (perl build.pl, same scheme as Morgana). Needs libeva.so in ~/.carla/bin.
 install_samar() {
     info "Installing Samar..."
-    clone_repo "$REPO_SAMAR" "samar" "$BRANCH_SAMAR" || return 1
+    clone_repo "$REPO_SAMAR" "samar" || return 1
 
     local dir="${TEMP_DIR}/samar"
     if ! run_in "$dir" perl build.pl; then
@@ -488,9 +467,6 @@ Required tools:
 Optional tools:
   llvm, lld            the llvm target (--larch)
   arm-none-eabi-gcc    programs for STM32 (--larch:stm32f405)
-
-Environment:
-  MORGANA_BRANCH, SAMAR_BRANCH   branches to build (now: ${BRANCH_MORGANA}, ${BRANCH_SAMAR})
 
 Components (in install order):
   cnorn    OCaml      -> ~/.carla/bin/cnorn
