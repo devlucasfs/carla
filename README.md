@@ -1064,6 +1064,22 @@ workspace/
 | `carla pkg` | Installs (`-i author@lib`) or updates (`-u author@lib`) packages; `-g` uses the global libs path |
 | `carla version`, `carla help` | Version, and every command with its flags |
 
+### Publishing a package
+
+`carla pkg -i author@lib` clones the repository and:
+
+- with a `lib-binaries` folder, copies the library that is already there, and compiles nothing. Each file is `lib<repository>-<target>.<so|dll|dylib>`, as `libfoo-x86_64-linux.so` and `libfoo-x86_64-windows.dll`. The one of your machine is installed as `libfoo.so`, together with the ones of the same architecture for the other systems;
+- without it, builds the project of its `target.eva` and copies the libraries that come out.
+
+In both, `include.h.crl` (in the root, in `lib-binaries` or in `src`) is installed as `<repository>.h.crl`.
+
+| | Libraries | Header | Import |
+|---|---|---|---|
+| in the project | `./libs` | `./libs` | `@import("./../libs/foo.h.crl")`, from `src` |
+| `-g` | `~/.carla/shared` | `~/.carla/libs` | `@import("foo.h")` |
+
+Then add `shared:foo` to the `libs` of the artifact.
+
 ### `target.eva`
 
 Written in **Eva**, a declarative configuration language with namespaces, lists, references and functions such as `env("HOME")`:

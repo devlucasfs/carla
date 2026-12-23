@@ -43,6 +43,9 @@ command_fn!(pkg(args) {
     {notes}
         {dot} Use {install} or {update}, never both in the same command.
         {dot} If no provider is given, {github} is used.
+        {dot} A repository with a {binaries} folder isn't compiled: the file of your target,
+          {pattern}, goes to the libs path.
+        {dot} Its {header} becomes {named} in the libs path.
     ",
             title = "carla pkg".cyan().bold(),
             desc = "- manage your packages into your Carla project".grey(),
@@ -67,6 +70,10 @@ command_fn!(pkg(args) {
             c3 = "# Update an installed package".grey(),
             dot = "•".cyan(),
             github = "github".bold(),
+            binaries = "lib-binaries".bold(),
+            pattern = "lib<repository>-<target>.<so|dll|dylib>".bold(),
+            header = "include.h.crl".bold(),
+            named = "<repository>.h.crl".bold(),
         );
 
         return;

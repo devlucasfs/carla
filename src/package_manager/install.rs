@@ -8,8 +8,9 @@ use std::{
 use colorize::AnsiColor;
 
 use crate::{
-    utils::compiler_outputs::CompilerOutputs,
+    commands::build::Build,
     package_manager::Provider,
+    utils::{compiler_outputs::CompilerOutputs, sys},
 };
 
 const ARTIFACT_EXTENSIONS: &[&str] = &[
@@ -19,6 +20,106 @@ const ARTIFACT_EXTENSIONS: &[&str] = &[
     "lib",
     "mylib",
 ];
+
+/// A library that is already compiled has this folder, with one file for each target:
+/// `lib<repository>-<target>.<so|dll|dylib>`, as `libfoo-x86_64-linux.so`.
+const BINARIES: &str = "lib-binaries";
+const HEADER: &str = "include.h.crl";
+/// Where the header may be, in this order.
+const HEADER_FOLDERS: [&str; 3] = ["", BINARIES, "src"];
+
+fn shared_extension(os: &str) -> &'static str {
+    match os {
+        "windows" => "dll",
+        "darwin" => "dylib",
+        _ => "so",
+    }
+}
+
+/// The name that `shared:<package>` finds when it links.
+fn library_name(package: &str, extension: &str) -> String {
+    let prefix = if package.to_lowercase().starts_with("lib") { "" } else { "lib" };
+    format!("{prefix}{package}.{extension}")
+}
+
+/// Whole or not at all: a program may be using the old one.
+fn place(from: &Path, folder: &Path, name: &str) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let temporary = folder.join(format!(".{name}.new"));
+    fs::copy(from, &temporary)
+        .and_then(|_| fs::rename(&temporary, folder.join(name)))
+        .inspect_err(|_| _ = fs::remove_file(&temporary))
+}
+
+/// The file of this machine, and the ones of the same architecture for the other systems, that a
+/// cross build links to. Only one for each extension, as they lose the target in the name.
+fn binaries_for(folder: &Path, package: &str, arch: &str, os: &str) -> Vec<(PathBuf, &'static str)> {
+    let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
+    for os in [os, "linux", "windows", "darwin", "android"] {
+        let extension = shared_extension(os);
+        let path = folder.join(format!("lib{package}-{arch}-{os}.{extension}"));
+        if path.is_file() && found.iter().all(|(_, known)| *known != extension) {
+            found.push((path, extension));
+        }
+    }
+    found
+}
+
+/// Without compiling anything. Gives how many files were copied.
+fn install_binaries(source: &Path, destination: &Path, package: &str) -> Result<usize, String> {
+    let (arch, os) = sys::get(&Build::Auto);
+    let found = binaries_for(source, package, &arch, &os);
+
+    if found.is_empty() {
+        let mut names: Vec<_> = fs::read_dir(source).into_iter().flatten().flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        return Err(format!(
+            "{package} has no binary for this machine: expected `{BINARIES}/lib{package}-{arch}-{os}.{}`, and there is: {}",
+            shared_extension(&os),
+            if names.is_empty() { "nothing".into() } else { names.join(", ") },
+        ));
+    }
+
+    if !found.iter().any(|(path, _)| path.ends_with(format!("lib{package}-{arch}-{os}.{}", shared_extension(&os)))) {
+        CompilerOutputs::log(format!("{package} has no binary for {arch}-{os}, only for other systems."));
+    }
+
+    for (path, extension) in &found {
+        place(path, destination, &library_name(package, extension))
+            .map_err(|e| format!("Failed to copy {}: {e}", path.display()))?;
+    }
+    Ok(found.len())
+}
+
+/// `include.h.crl` becomes `<package>.h.crl`. False when the package has none.
+fn install_header(repository: &Path, destination: &Path, package: &str) -> std::io::Result<bool> {
+    let Some(header) = HEADER_FOLDERS.iter()
+        .map(|folder| repository.join(folder).join(HEADER))
+        .find(|path| path.is_file())
+    else { return Ok(false) };
+
+    place(&header, destination, &format!("{package}.h.crl"))?;
+    Ok(true)
+}
+
+fn compile(path: &Path, package: &str) {
+    let status =
+        Command::new("carla")
+            .arg("build")
+            .current_dir(path)
+            .status()
+            .unwrap_or_else(|e| {
+                CompilerOutputs::fatal(format!("Failed to run carla build: {e}"));
+                unreachable!()
+            });
+
+    if !status.success() {
+        CompilerOutputs::fatal(format!("carla build failed in {package}"));
+        unreachable!()
+    }
+}
 
 fn copy_artifacts(
     source: &Path,
@@ -81,74 +182,116 @@ pub fn service(
     provider_literal: String,
     global: bool,
 ) {
-    let (_, package_name) = package.split_once('@').unwrap();
+    let (_, package_name) = Provider::parse(&package);
 
     let provider = Provider::from(&provider_literal).unwrap_or_else(|| {
         CompilerOutputs::log("Provider was not found. Using the default (Github)");
         Provider::Github
     });
 
-    if !provider.check_exists(&package, "target.eva") {
-        CompilerOutputs::fatal("Invalid package. That repository is not a carla project.");
-        unreachable!()
-    }
-
     let path = provider.clone_repository(&package, global).unwrap_or_else(|e| {
         CompilerOutputs::fatal(e);
         unreachable!()
     });
 
-    let cwd = env::current_dir().unwrap();
-    _ = env::set_current_dir(&path);
-
-    let status =
-        Command::new("carla")
-            .arg("build")
-            .current_dir(&path)
-            .status()
-            .unwrap_or_else(|e| {
-                CompilerOutputs::fatal(format!("Failed to run carla build: {e}"));
-                unreachable!()
-            });
-
-    if !status.success() {
-        CompilerOutputs::fatal(format!("carla build failed in {package}"));
+    // It was cloned just now, and left there it would stop the next try
+    let give_up = |reason: String| -> ! {
+        _ = fs::remove_dir_all(&path);
+        CompilerOutputs::fatal(reason);
         unreachable!()
-    }
-
-    _ = env::set_current_dir(cwd);
-
-    let destination = if global {
-        env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                CompilerOutputs::fatal("Can't locate the user's home directory.");
-                unreachable!()
-            })
-            .join(".carla")
-            .join("shared")
-    } else {
-        env::current_dir()
-            .unwrap_or_else(|e| {
-                CompilerOutputs::fatal(format!("Can't read current directory: {e}"));
-                unreachable!()
-            })
-            .join("libs")
     };
 
-    let source = path.join("target");
+    // The linker looks for the global libraries in `shared`, and `@import` in `libs`
+    let (destination, headers) = if global {
+        let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
+        else { give_up("Can't locate the user's home directory.".into()) };
+        let carla = PathBuf::from(home).join(".carla");
+        (carla.join("shared"), carla.join("libs"))
+    } else {
+        let libs = env::current_dir()
+            .unwrap_or_else(|e| give_up(format!("Can't read current directory: {e}")))
+            .join("libs");
+        (libs.clone(), libs)
+    };
 
-    let copied = copy_artifacts(&source, &destination, &package_name).unwrap_or_else(|e| {
-        CompilerOutputs::fatal(format!("Failed to copy package artifacts: {e}"));
-        unreachable!()
-    });
+    let binaries = path.join(BINARIES);
+    let copied = if binaries.is_dir() {
+        install_binaries(&binaries, &destination, package_name).unwrap_or_else(|e| give_up(e))
+    } else if path.join("target.eva").is_file() {
+        compile(&path, &package);
+        copy_artifacts(&path.join("target"), &destination, package_name).unwrap_or_else(|e| {
+            CompilerOutputs::fatal(format!("Failed to copy package artifacts: {e}"));
+            unreachable!()
+        })
+    } else {
+        give_up(format!(
+            "Invalid package. That repository is not a carla project: it has no `target.eva` and no `{BINARIES}` folder."
+        ))
+    };
 
     if copied == 0 {
         CompilerOutputs::log("No shared or static library artifacts were found.");
+    }
+
+    match install_header(&path, &headers, package_name) {
+        Ok(true) if global => println!("\nImport it with {}", format!("@import(\"{package_name}.h\")").cyan()),
+        Ok(true) => CompilerOutputs::log(format!("Header in libs/{package_name}.h.crl")),
+        Ok(false) => CompilerOutputs::log(format!("{package} has no {HEADER}, so there is no header to import.")),
+        Err(e) => CompilerOutputs::fatal(format!("Failed to copy the header: {e}")),
     }
 
     println!(
         "\n{}",
         format!("Installed {package} ({copied} artifact(s))").green()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, files: &[&str]) -> PathBuf {
+        let folder = env::temp_dir().join(format!("carla-pkg-{name}-{}", std::process::id()));
+        _ = fs::remove_dir_all(&folder);
+        for file in files {
+            let path = folder.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+        folder
+    }
+
+    #[test]
+    fn one_binary_for_each_system() {
+        let source = folder("binaries", &[
+            "libfoo-x86_64-linux.so", "libfoo-x86_64-windows.dll", "libfoo-aarch64-linux.so",
+            "libfoo-aarch64-android.so", "libfoo.so", "libbar-x86_64-linux.so",
+        ]);
+        let names = |arch, os| binaries_for(&source, "foo", arch, os).into_iter()
+            .map(|(path, _)| path.file_name().unwrap().to_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names("x86_64", "linux"), ["libfoo-x86_64-linux.so", "libfoo-x86_64-windows.dll"]);
+        assert_eq!(names("x86_64", "windows"), ["libfoo-x86_64-windows.dll", "libfoo-x86_64-linux.so"]);
+        // both are a `.so`: the one of this machine
+        assert_eq!(names("aarch64", "android"), ["libfoo-aarch64-android.so"]);
+        assert_eq!(names("aarch64", "linux"), ["libfoo-aarch64-linux.so"]);
+        assert!(names("riscv64", "linux").is_empty());
+        fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn the_header_gets_the_name_of_the_package() {
+        let source = folder("header", &["src/include.h.crl", "lib-binaries/include.h.crl"]);
+        let libs = source.join("libs");
+        assert!(install_header(&source, &libs, "foo").unwrap());
+        assert_eq!(fs::read_to_string(libs.join("foo.h.crl")).unwrap(), "lib-binaries/include.h.crl");
+        assert_eq!(fs::read_dir(&libs).unwrap().count(), 1);
+        assert!(!install_header(&libs, &libs, "foo").unwrap());
+        fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn names_that_the_linker_finds() {
+        assert_eq!(library_name("foo", "so"), "libfoo.so");
+        assert_eq!(library_name("libfoo", "dll"), "libfoo.dll");
+    }
 }

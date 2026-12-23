@@ -8,7 +8,7 @@ use std::{
 use colorize::AnsiColor;
 
 use crate::{
-    package_manager::install,
+    package_manager::{Provider, install},
     utils::compiler_outputs::CompilerOutputs,
 };
 
@@ -83,7 +83,7 @@ pub fn service(
     global: bool,
 ) {
     // package format is author@lib
-    let (_, package_name) = package.split_once('@').unwrap();
+    let (_, package_name) = Provider::parse(&package);
 
     let repo_path = resolve_repo_path(package_name, global);
 
