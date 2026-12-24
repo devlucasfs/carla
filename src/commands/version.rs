@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use crate::{command, command_fn, terminal::Command, versions::FIRST_VERSION_EVER};
 
-pub const CARLA_VERSION: &'static str = "26.4+patch-4";
+pub const CARLA_VERSION: &'static str = "26.4+patch-5";
 const CARLA_PS: &'static str = "The MCUs time";
 
 command_fn!(version(args) {} => {
