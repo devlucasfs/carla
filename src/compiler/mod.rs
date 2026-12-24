@@ -8,6 +8,7 @@ pub mod nesting;
 pub mod node;
 pub mod norn;
 pub mod patterns;
+pub mod probe;
 pub mod scanner;
 pub mod symbols;
 pub mod visitor;

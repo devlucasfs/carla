@@ -1,0 +1,45 @@
+//! What the language has by itself: keywords, builtins and the words of Norn.
+
+pub const KEYWORDS: &[&str] = &[
+    "as", "break", "case", "concept", "const", "constexpr", "continue", "default", "defer", "else",
+    "export", "extend", "extern", "false", "fn", "for", "if", "let", "mut", "namespace", "nil",
+    "our", "reg", "reg_ok", "repeat", "return", "self", "set_symbol!", "sizeof", "switch",
+    "syscall!", "true", "unfold", "using", "var", "where", "while",
+];
+
+/// Name, how it is used and what it does.
+pub const BUILTINS: &[(&str, &str, &str)] = &[
+    ("@alignof", "@alignof(T / v) -> int", "Alignment in bytes."),
+    ("@destruct", "@destruct(v);  @destruct(v, \"key\");", "Declares one variable for each member of a tuple, named after its `id` note (or another key)."),
+    ("@elemtype", "@elemtype(T / v)", "The type inside an array or a pointer, usable where a type goes."),
+    ("@field", "@field(ptr, \"key\", \"value\")  @field(ptr, i)", "The member with that note, or in that position, to read or write."),
+    ("@fieldcount", "@fieldcount(T / v) -> int", "How many members a tuple has."),
+    ("@fieldindex", "@fieldindex(T / v, \"key\", \"value\") -> int", "Index of the member with that note."),
+    ("@fieldinfo", "@fieldinfo(T / v, i) -> |c_strz type, int offset, int size, c_strz note|", "Everything about a member."),
+    ("@fieldtype", "@fieldtype(T / v, i)", "The type of a member, usable where a type goes."),
+    ("@getfield", "@getfield(ptr, \"key\", name, out) -> bool", "Copies a member by its name, which can be a `c_strz` of run time. Needs `@import(\"reflect\")`."),
+    ("@hasfield", "@hasfield(T / v, \"key\", \"value\") -> bool", "Does a member have that note?"),
+    ("@hasnote", "@hasnote(T / v, i, \"key\") -> bool", "Does the note of a member have that key?"),
+    ("@json", "@json(v) -> heap_string\n@json(text, T) -> |T, bool, c_strz, ulong|\n@json(text, ptr) -> |bool, c_strz, ulong|", "Writes a value as JSON, or reads one. Needs `@import(\"json\")`."),
+    ("@jsonfree", "@jsonfree(ptr)", "Frees the strings of a value that `@json` read."),
+    ("@kind", "@kind(T / v) -> c_strz", "`int`, `uint`, `float`, `bool`, `string`, `c_strz`, `tuple`, `array`, `pointer` or `void`."),
+    ("@note", "@note(T / v, i, \"key\") -> c_strz", "The value of a key in the note of a member."),
+    ("@offsetof", "@offsetof(T / v, i) -> int", "Offset of a member in bytes."),
+    ("@setfield", "@setfield(ptr, \"key\", name, v) -> bool", "Assigns a member by its name, which can be a `c_strz` of run time. Needs `@import(\"reflect\")`."),
+    ("@sizeof", "@sizeof(T / v) -> int", "Size in bytes."),
+    ("@typeinfo", "@typeinfo(T / v) -> |c_strz name, int size, int align, int fields|", "Everything about a type."),
+    ("@typename", "@typename(T / v) -> c_strz", "The name of a type."),
+    ("@typeof", "@typeof(v)", "The type of a value, usable where a type goes."),
+    ("@zero", "@zero(T)", "A value of the type with everything at zero."),
+    ("@import", "..@import(\"lib\");\nconst name := @import(\"lib\");", "Brings the names of another file, here or into a namespace. `./` starts from the folder of this file."),
+    ("@outside", "@outside { ... }", "Puts code out of the namespace that this file is imported into."),
+    ("@_start", "@_start", "The entry point of the program: it calls `main`."),
+    ("@define", "@define NAME(params) { ... }", "A macro of Norn."),
+    ("@redef", "@redef NAME(params) { ... }", "Changes a macro of Norn."),
+    ("@if", "@if condition { ... }", "Norn: keeps the block if the condition is true."),
+    ("@elseif", "@elseif condition { ... }", "Norn: another condition for an `@if`."),
+    ("@else", "@else { ... }", "Norn: when no condition of the `@if` is true."),
+    ("@for", "@for name in (a, b, c) { ... $name ... }", "Norn: repeats the block for each item."),
+    ("@match", "@match NAME { ... }", "A macro of Norn with patterns."),
+    ("@pragma", "@pragma always", "In the first line: the file is compiled in each `..@import` of it."),
+];

@@ -475,6 +475,7 @@ command_fn!(build(args) {
     // Runa has no booleans
     let floats = files.has_floats() as u8;
     let has_wide = files.has_wide();
+    let pretty = files.has_pretty() as u8;
 
     let Some(defines) = constexpr else {
         CompilerOutputs::fatal("Unknown constexpr (defines) file");
@@ -626,7 +627,7 @@ command_fn!(build(args) {
             _ if is_llvm => {
                 let libc = if larch.os == "linux" && use_libc { "gnu" } else { "none" };
                 Runa::starts(format!(
-                    "local arch, os, libc, larch, chip, floats, wide = 'llvm', '{}', '{libc}', '{}', '{}', {floats}, {wide}",
+                    "local arch, os, libc, larch, chip, floats, wide, pretty = 'llvm', '{}', '{libc}', '{}', '{}', {floats}, {wide}, {pretty}",
                     larch.os, larch.arch, larch.chip.clone().unwrap_or_default()
                 ));
             }
@@ -635,7 +636,7 @@ command_fn!(build(args) {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os, libc, larch, chip, floats, wide = '{arch}', '{}', '{0}', '', '', {floats}, {wide}",
+                    "local arch, os, libc, larch, chip, floats, wide, pretty = '{arch}', '{}', '{0}', '', '', {floats}, {wide}, {pretty}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
@@ -648,7 +649,7 @@ command_fn!(build(args) {
                 let (arch, os) = sys::get(build);
 
                 Runa::starts(format!(
-                    "local arch, os, larch, chip, floats, wide = '{arch}', '{}', '', '', {floats}, {wide}",
+                    "local arch, os, larch, chip, floats, wide, pretty = '{arch}', '{}', '', '', {floats}, {wide}, {pretty}",
                     if os.is_empty() {
                         String::from("none")
                     } else {

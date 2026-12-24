@@ -1,4 +1,5 @@
 use crate::compiler::{
+    probe::{self, What},
     symbols::{Symbol, Symbols},
     patterns::{
         expressions::{self, Compiled},
@@ -36,6 +37,7 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
     it.next();
 
     let mut names: Vec<Option<String>> = vec![];
+    let mut tokens = vec![];
     loop {
         let err = "Expected an identifier or `_` in the binding";
         let Some(Common(tk)) = it.next() else {
@@ -43,7 +45,10 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         };
 
         names.push(match &tk.kind {
-            Identifier(id) => Some(id.clone()),
+            Identifier(id) => {
+                tokens.push((names.len(), tk));
+                Some(id.clone())
+            }
             Wild => None,
             _ => return Err(err.into()),
         });
@@ -67,7 +72,11 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
         }
     }
 
-    build(syms, scoped, names, value)
+    let binding = build(syms, scoped, names, value)?;
+    for (i, token) in tokens {
+        probe::declare(What::Variable, token, Some(&binding.types[i]), syms);
+    }
+    Ok(binding)
 }
 
 /// Builds the binding `let/var names... := value` (`scoped` is `let`), declaring the names.

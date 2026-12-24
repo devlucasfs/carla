@@ -190,7 +190,9 @@ impl CarlaType {
         let mut scan = Scanner::new(data.to_string());
         scan.read();
         let contexts = nesting::work(scan.tokens);
-        let nodes = visitor::block(&contexts, syms);
+        let nodes = visitor::run(&contexts, syms).0;
+
+        syms.pop_scope();
 
         let err = format!(
             "{} isn't a valid carla type. You can't make a `from`",
@@ -216,7 +218,7 @@ impl CarlaType {
         let mut scan = Scanner::new(data.to_string());
         scan.read();
         let contexts = nesting::work(scan.tokens);
-        let nodes = visitor::work(&contexts, &mut syms);
+        let nodes = visitor::run(&contexts, &mut syms).0;
 
         let err = format!(
             "{} isn't a valid carla type. You can't make a `from`",

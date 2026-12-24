@@ -4,9 +4,9 @@ use colorize::AnsiColor;
 
 use crate::{
     compiler::{
-        iterator::ContextIterator, nesting::Context::Common, node::Node, scanner::{
+        iterator::ContextIterator, nesting::Context::Common, node::Node, probe, scanner::{
             BinOP::IterConcat,
-            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword}, file_path,
+            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Wild}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -183,6 +183,7 @@ pub fn handler(
     token: &Token,
 ) -> Option<Node> {
     let caller = syms.modules.enter(token.file);
+    probe::here(token.into());
     let node = statement(iterator, syms, token);
     syms.modules.leave(caller);
     node
@@ -232,6 +233,7 @@ fn statement(
             Ok(node) => return Some(node),
             Err(e) => {
                 errors.push(("Module parser", e));
+                probe::syntax(token, &errors);
                 CompilerOutputs::fatal(render_syntax_error(file_path(token.file), token, &errors));
             }
         }
@@ -428,6 +430,10 @@ fn statement(
             );
         }
 
+        Wild => {
+            try_pattern!(iterator, errors, "Return parser", ret::wild(iterator));
+        }
+
         Keyword(Using) => {
             try_pattern!(
                 iterator,
@@ -458,6 +464,7 @@ fn statement(
         _ => {}
     };
 
+    probe::syntax(token, &errors);
     CompilerOutputs::fatal(render_syntax_error(
         file_path(token.file),
         token,

@@ -3,6 +3,7 @@ use crate::compiler::{
     nesting::Context::{self, Block, Common},
     node::Node,
     patterns::expressions::{self, Compiled},
+    probe::{self, What},
     scanner::{
         Keywords::{Case, Default, Let},
         PBB::Brace,
@@ -57,6 +58,7 @@ pub fn work(
                         return Err("Expected variable name after `case let`".into());
                     };
                     binding = Some(name.clone());
+                    probe::declare(What::Variable, id_tk, Some(&expr.expr().ty()), syms);
                 } else {
                     patterns.push(expressions::parse(syms, &mut sub)?);
                     while matches!(sub.peek(), Some(Common(t)) if t.kind == Comma) {

@@ -29,6 +29,7 @@ use crate::compiler::{
     node::Node,
     norn,
     patterns::{self, expressions::Expr},
+    probe,
     scanner::{
         BinOP::IterConcat,
         FORWARDS, FileId,
@@ -59,22 +60,35 @@ pub const ENTRY: &str = "entry";
 // ------------------------------------------------------------------------------------ the text
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+pub enum Kind {
     Word,
     Str,
     Other,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Tok<'a> {
-    kind: Kind,
-    text: &'a str,
-    end: usize,
+pub struct Tok<'a> {
+    pub kind: Kind,
+    pub text: &'a str,
+    pub end: usize,
+}
+
+/// Is there a comment in the byte `i`? The same rule as Norn (`startsComment`): a `--` glued to a
+/// value, or before the end of an expression, is a decrement. `last` is the token before it.
+pub fn starts_comment(text: &str, i: usize, line_start: bool, last: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes[i..].starts_with(b"--") && {
+        let glued = i > 0 && !bytes[i - 1].is_ascii_whitespace();
+        let rest = text.get(i + 2..).unwrap_or_default().lines().next().unwrap_or_default();
+        line_start
+            || matches!(last, "" | ";" | "{" | "}" | ",")
+            || !glued && rest.trim().starts_with(|c| !";,)]{}".contains(c))
+    }
 }
 
 /// Only what is needed to find the imports: strings, notes and comments are never confused with
 /// code. `..`, `:=` and `--` are one token, any other sign is a token per character.
-fn scan(text: &str) -> Vec<Tok<'_>> {
+pub fn scan(text: &str) -> Vec<Tok<'_>> {
     let bytes = text.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'@' || b >= 0x80;
     let mut toks: Vec<Tok> = vec![];
@@ -91,15 +105,8 @@ fn scan(text: &str) -> Vec<Tok<'_>> {
             continue;
         }
 
-        // the same rule as Norn (`startsComment`): glued to a value, or before the end of an
-        // expression, it is a decrement
-        let comment = bytes[i..].starts_with(b"--") && {
-            let glued = i > 0 && !bytes[i - 1].is_ascii_whitespace();
-            let rest = text.get(i + 2..).unwrap_or_default().lines().next().unwrap_or_default();
-            line_start
-                || toks.last().is_none_or(|t| matches!(t.text, ";" | "{" | "}" | ","))
-                || !glued && rest.trim().starts_with(|c| !";,)]{}".contains(c))
-        };
+        let last = toks.last().map_or("", |t| t.text);
+        let comment = starts_comment(text, i, line_start, last);
         line_start = false;
 
         if comment {
@@ -249,6 +256,7 @@ pub struct Files {
     shown: HashMap<String, String>,
     always: HashSet<String>,
     wide: bool,
+    pretty: bool,
 }
 
 impl Files {
@@ -258,6 +266,7 @@ impl Files {
         norn::open();
         files.read(&key, main)?;
 
+        files.pretty = files.mentions(&[], &|t| matches!(t, TokenKind::String(s) if s.contains("%:#")));
         files.wide = files.mentions_wide();
         let path = resolve("", WIDE)?;
         if files.wide && Path::new(&path).is_file() {
@@ -270,6 +279,12 @@ impl Files {
     /// of theirs: `constexpr(runa: wide == 1)`.
     pub fn has_wide(&self) -> bool {
         self.wide
+    }
+
+    /// Is there a format with `%:#`? Without one, the program doesn't carry what each type looks like
+    /// nor the code that prints it: `constexpr(runa: pretty == 1)`.
+    pub fn has_pretty(&self) -> bool {
+        self.pretty
     }
 
     fn mentions_wide(&self) -> bool {
@@ -314,6 +329,11 @@ impl Files {
         })
     }
 
+    /// The files of the program, by their full path.
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.shown.keys()
+    }
+
     /// Norn needs the macros of an import to go on with the rest of the file. So the file goes to
     /// it in pieces that end at each import, with the imported file between them.
     fn read(&mut self, key: &str, shown: &str) -> Result<(), String> {
@@ -321,7 +341,11 @@ impl Files {
             return Ok(()); // already read, or a circular import
         }
 
-        let text = fs::read_to_string(key).map_err(|e| format!("can't read `{shown}`: {e}"))?;
+        let text = match probe::text(key) {
+            Some(text) => text,
+            None => fs::read_to_string(key).map_err(|e| format!("can't read `{shown}`: {e}"))?,
+        };
+        probe::reading(shown);
         self.shown.insert(key.to_string(), shown.to_string());
 
         let mut start = 0;
@@ -345,6 +369,7 @@ impl Files {
                 let path = resolve(key, import.name)?;
                 if Path::new(&path).is_file() {
                     self.read(&path, &path)?;
+                    probe::reading(shown);
                     norn::bring(&self.shown[&path], import.our)?;
                 }
             }
@@ -352,6 +377,7 @@ impl Files {
                 let path = resolve(key, ENTRY)?;
                 if Path::new(&path).is_file() {
                     self.read(&path, &path)?;
+                    probe::reading(shown);
                 }
             }
             out += &piece;
@@ -414,6 +440,10 @@ fn owner(file: FileId) -> FileId {
 }
 
 impl Modules {
+    pub fn has_pretty(&self) -> bool {
+        self.files.has_pretty()
+    }
+
     pub fn file(&self) -> FileId {
         self.file
     }
@@ -502,6 +532,7 @@ impl Symbols {
             return Err(format!("`{name}` is already defined in this file"));
         }
         module.spaces.insert(name.to_string(), (real.clone(), our));
+        probe::last(|d| (d.what, d.space, d.our) = (probe::What::Module, real.clone(), our));
 
         // `io.name`, for who imports this file as `io`
         if our && !module.base.is_empty() {
@@ -750,6 +781,10 @@ fn statements(
         syms.modules.top = syms.depth();
         if let Some(node) = patterns::handler(&mut it, syms, token) {
             visitor::infer_declaration(syms, nodes.last(), &node);
+            // never between a declaration and its value: they are read together
+            if !matches!(nodes.last(), Some(Node::Declaration(_))) {
+                nodes.extend(probe::lines(vec![token.into()]));
+            }
             nodes.push(node);
         }
     }

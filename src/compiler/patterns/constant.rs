@@ -3,6 +3,7 @@ use crate::compiler::{
     nesting::Context::Common,
     node::Node,
     patterns::{expressions, import, types},
+    probe::{self, What},
     scanner::TokenKind::{Colon, Identifier, Semi, Sign, Walrus},
     symbols::Symbols,
 };
@@ -17,6 +18,7 @@ pub fn work(
     it: &mut ContextIterator<'_>,
     our: bool,
 ) -> Result<Node, String> {
+    let token = it.peek();
     let name = match it.next() {
         Some(Common(t)) => match &t.kind {
             Identifier(name) => name.clone(),
@@ -46,12 +48,18 @@ pub fn work(
         }
     };
 
+    if let Some(Common(token)) = token {
+        probe::declare(What::Constant, token, ty.as_ref(), syms);
+        probe::last(|d| d.our = our);
+    }
+
     if ty.is_none() && import::is_import(it) {
         return import::space(&name, syms, it, our);
     }
 
     let value = expressions::constant_value(syms, it, ty.as_ref())
         .map_err(|e| format!("const `{name}`: {e}"))?;
+    probe::last(|d| d.ty = Some(value.ty().to_string()));
     match it.next() {
         Some(Common(t)) if t.kind == Semi => {}
         _ => return Err(format!("expected a `;` after the value of the const `{name}`")),

@@ -7,6 +7,7 @@ use crate::compiler::{
         expressions::{self, Compiled},
         types::{self, CarlaType},
     },
+    probe::{self, What},
     scanner::{
         BinOP::{IterConcat, IterConcatEq},
         Keywords::Let,
@@ -135,6 +136,7 @@ fn range_variable(
         if let Identifier(id) = &name.kind {
             if peek_is(it, Colon) {
                 it.next();
+                probe::declare(What::Variable, name, ty.as_ref(), syms);
                 return Ok(Some(RangeVar {
                     ty,
                     name: id.clone(),

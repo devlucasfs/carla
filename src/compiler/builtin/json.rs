@@ -1,15 +1,31 @@
-use super::Args;
-use crate::{
-    compiler::{
-        abi,
-        patterns::{
-            expressions::{self, Expr},
-            types::{Base, CarlaType, Note},
-        },
-        symbols::{Symbol::{BType, TypeAlias}, Symbols},
+use super::{dispatch, json_read, kind_of, Args, Kind, Overload, Pattern};
+use crate::compiler::{
+    patterns::{
+        expressions::{self, Expr},
+        types::{CarlaType, Note},
     },
-    morgana::MorganaType::{Float, Integer, UInteger},
+    symbols::Symbols,
 };
+
+const OVERLOADS: &[Overload] = &[
+    Overload { usage: "@json(value)", params: &[Pattern::Value], run: write },
+    Overload {
+        usage: "@json(text, T)",
+        params: &[Pattern::Text, Pattern::Type],
+        run: json_read::value,
+    },
+    Overload {
+        usage: "@json(text, pointer)",
+        params: &[Pattern::Text, Pattern::Pointer],
+        run: json_read::into,
+    },
+];
+
+/// With one argument, a value becomes JSON ([`write`]). With a text and a type, or a pointer, the
+/// JSON becomes a value ([`json_read`]).
+pub fn run(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
+    dispatch(OVERLOADS, args, syms)
+}
 
 /// `@json(value)` / `@json(pointer)`: the value as JSON, in a new `heap_string` (free it with
 /// `.deinit()`). Needs `@import("json")`, which has the runtime half (the writer).
@@ -26,8 +42,7 @@ use crate::{
 ///
 /// The type is walked here, at compile time: the program only has a chain of writer calls, with
 /// the offsets and the (already escaped) keys as literals. The value is evaluated once.
-pub fn run(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
-    args.expect(1, "@json(value)")?;
+fn write(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
     let value = args.value(0, syms)?;
     let mut ty = value.ty();
 
@@ -48,10 +63,10 @@ pub fn run(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
     call("json_end", vec![chain], syms)
 }
 
-/// The writer functions extend `generic_ptr`, so they are found however `json` was imported.
-fn call(name: &str, args: Vec<Expr>, syms: &Symbols) -> Result<Expr, String> {
+/// The functions of the library extend `generic_ptr`, so they are found however `json` was imported.
+pub fn call(name: &str, args: Vec<Expr>, syms: &Symbols) -> Result<Expr, String> {
     expressions::extension_call("generic_ptr", name, args, syms)
-        .ok_or_else(|| "the JSON writer isn't in scope, use `@import(\"json\")`".to_string())
+        .ok_or_else(|| "the JSON library isn't in scope, use `@import(\"json\")`".to_string())
 }
 
 struct Writer<'s> {
@@ -74,9 +89,7 @@ impl Writer<'_> {
         if self.text.is_empty() {
             return Ok(());
         }
-        // string literals hold one char per byte (see the scanner)
-        let bytes: String = std::mem::take(&mut self.text).bytes().map(char::from).collect();
-        let text = expressions::cstr_value(bytes, self.syms)?;
+        let text = expressions::bytes_value(&std::mem::take(&mut self.text), self.syms)?;
         self.push("json_text", vec![text])
     }
 
@@ -92,48 +105,13 @@ impl Writer<'_> {
 
     /// `path` is only used in the error messages.
     fn value(&mut self, ty: &CarlaType, offset: i128, path: &str) -> Result<(), String> {
-        let unsupported = |why: &str| {
-            Err(format!(
-                "`{path}` is a `{}`, {why} (leave it out with the note `json:\"-\"`)",
-                ty.to_string()
-            ))
-        };
+        let unsupported = |why: &str| unsupported(ty, path, why);
 
-        if ty.levels > 0 {
-            return unsupported("and pointers can't be serialized");
-        }
-
-        if let Some(len) = ty.dim.first() {
-            if *len < 0 {
-                return unsupported("and an array needs a known size");
-            }
-            let mut elem = ty.clone();
-            elem.dim.remove(0);
-            let (stride, _) = expressions::type_layout(&elem)?;
-            return self.array((0..*len).map(|i| (&elem, offset + i * stride)), path);
-        }
-
-        if !ty.tuple.is_empty() {
-            return self.tuple(ty, offset, path);
-        }
-
-        let Some(Base { id, symbol }) = &ty.base else {
-            return unsupported("which has no JSON form");
-        };
-
-        // the std types can be inside a namespace (`io.string`)
-        match abi::display_name(id).rsplit('.').next() {
-            Some("string" | "heap_string") => return self.leaf("json_string", offset, None),
-            Some("c_strz") => return self.leaf("json_cstr", offset, None),
-            Some("bool") => return self.leaf("json_bool", offset, None),
-            _ => {}
-        }
-
-        match symbol {
-            TypeAlias(inner) => self.value(inner, offset, path),
-            BType(Integer(_) | UInteger(_)) => {
-                let (size, _) = expressions::type_layout(ty)?;
-                let signed = matches!(symbol, BType(Integer(_)));
+        match kind_of(ty)? {
+            Kind::Bool => self.leaf("json_bool", offset, None),
+            Kind::Str => self.leaf("json_string", offset, None),
+            Kind::CStr => self.leaf("json_cstr", offset, None),
+            Kind::Int { size, signed } => {
                 let name = match (size > 8, signed) {
                     (false, true) => "json_int",
                     (false, false) => "json_uint",
@@ -142,76 +120,97 @@ impl Writer<'_> {
                 };
                 self.leaf(name, offset, Some(size))
             }
-            BType(Float(_)) => {
-                let (size, _) = expressions::type_layout(ty)?;
+            Kind::Float { size } => {
                 self.leaf(if size > 8 { "json_wide_float" } else { "json_float" }, offset, Some(size))
             }
-            _ => unsupported("which has no JSON form"),
+            Kind::Pointer => unsupported("and pointers can't be serialized"),
+            Kind::Void => unsupported("which has no JSON form"),
+            Kind::Array { len, .. } if len < 0 => unsupported("and an array needs a known size"),
+            Kind::Array { len, elem } => {
+                let (stride, _) = expressions::type_layout(&elem)?;
+                self.text.push('[');
+                for i in 0..len {
+                    if i > 0 {
+                        self.text.push(',');
+                    }
+                    self.value(&elem, offset + i * stride, &format!("{path}[{i}]"))?;
+                }
+                self.text.push(']');
+                Ok(())
+            }
+            Kind::Tuple(tuple) => {
+                let (object, members) = members(&tuple, path)?;
+                self.text.push(if object { '{' } else { '[' });
+                for (i, member) in members.iter().enumerate() {
+                    if i > 0 {
+                        self.text.push(',');
+                    }
+                    if object {
+                        self.text.push_str(&quote(member.name));
+                        self.text.push(':');
+                    }
+                    self.value(member.ty, offset + member.offset, &member.path)?;
+                }
+                self.text.push(if object { '}' } else { ']' });
+                Ok(())
+            }
         }
     }
+}
 
-    fn array<'t>(
-        &mut self,
-        items: impl Iterator<Item = (&'t CarlaType, i128)>,
-        path: &str,
-    ) -> Result<(), String> {
-        self.text.push('[');
-        for (i, (ty, offset)) in items.enumerate() {
-            if i > 0 {
-                self.text.push(',');
-            }
-            self.value(ty, offset, &format!("{path}[{i}]"))?;
+pub fn unsupported<T>(ty: &CarlaType, path: &str, why: &str) -> Result<T, String> {
+    Err(format!(
+        "`{path}` is a `{}`, {why} (leave it out with the note `json:\"-\"`)",
+        ty.to_string()
+    ))
+}
+
+/// A member of a tuple that goes to the JSON, or comes from it.
+pub struct Member<'t> {
+    /// Empty when the tuple is a JSON array.
+    pub name: &'t str,
+    pub ty: &'t CarlaType,
+    /// From the start of the tuple.
+    pub offset: i128,
+    pub path: String,
+}
+
+/// The members of a tuple, and whether it is an object (or else an array).
+pub fn members<'t>(ty: &'t CarlaType, path: &str) -> Result<(bool, Vec<Member<'t>>), String> {
+    let offsets = expressions::tuple_offsets(&ty.tuple)?;
+    let names: Vec<Option<&str>> = (0..ty.tuple.len())
+        .map(|i| ty.notes.get(i).and_then(Option::as_ref).and_then(key))
+        .collect();
+    let object = names.iter().any(Option::is_some);
+    let mut out: Vec<Member> = vec![];
+
+    for (i, ((ty, offset), name)) in ty.tuple.iter().zip(offsets).zip(names).enumerate() {
+        if !object {
+            out.push(Member { name: "", ty, offset, path: format!("{path}[{i}]") });
+            continue;
         }
-        self.text.push(']');
-        Ok(())
+
+        let Some(name) = name else {
+            return Err(format!(
+                "member {i} of `{path}` has no name: give it a `json:\"...\"` or `id:\"...\"` note"
+            ));
+        };
+        if name == "-" {
+            continue;
+        }
+        if name.is_empty() || name.contains([',', '\0']) {
+            return Err(format!(
+                "member {i} of `{path}`: `{name}` isn't a valid key (it can't be empty, and \
+                 options like `,omitempty` don't exist)"
+            ));
+        }
+        if out.iter().any(|m| m.name == name) {
+            return Err(format!("two members of `{path}` have the key `{name}`"));
+        }
+        out.push(Member { name, ty, offset, path: format!("{path}.{name}") });
     }
 
-    fn tuple(&mut self, ty: &CarlaType, offset: i128, path: &str) -> Result<(), String> {
-        let offsets = expressions::tuple_offsets(&ty.tuple)?;
-        let items = ty.tuple.iter().zip(offsets.iter().map(|o| offset + o));
-
-        let names: Vec<Option<&str>> = (0..ty.tuple.len())
-            .map(|i| ty.notes.get(i).and_then(Option::as_ref).and_then(key))
-            .collect();
-
-        if names.iter().all(Option::is_none) {
-            return self.array(items, path);
-        }
-
-        let mut seen: Vec<&str> = vec![];
-        self.text.push('{');
-
-        for (i, ((item, at), name)) in items.zip(names).enumerate() {
-            let Some(name) = name else {
-                return Err(format!(
-                    "member {i} of `{path}` has no name: give it a `json:\"...\"` or `id:\"...\"` note"
-                ));
-            };
-            if name == "-" {
-                continue;
-            }
-            if name.is_empty() || name.contains(',') {
-                return Err(format!(
-                    "member {i} of `{path}`: `{name}` isn't a valid key (it can't be empty, and \
-                     options like `,omitempty` don't exist)"
-                ));
-            }
-            if seen.contains(&name) {
-                return Err(format!("two members of `{path}` have the key `{name}`"));
-            }
-            if !seen.is_empty() {
-                self.text.push(',');
-            }
-            seen.push(name);
-
-            self.text.push_str(&quote(name));
-            self.text.push(':');
-            self.value(item, at, &format!("{path}.{name}"))?;
-        }
-
-        self.text.push('}');
-        Ok(())
-    }
+    Ok((object, out))
 }
 
 /// The key of a member: its `json` note, or else its `id` one.

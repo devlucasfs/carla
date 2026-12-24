@@ -1,7 +1,7 @@
 use crate::compiler::{
     iterator::ContextIterator,
     nesting::Context::Common,
-    node::Node::{self, STMTReturn, STMTReturnTuple},
+    node::Node::{self, STMTReturn, STMTReturnTuple, STMTReturnVoid},
     patterns::expressions,
     scanner::{
         Token,
@@ -16,8 +16,12 @@ pub fn work(
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
     match iterator.peek() {
+        Some(Common(tk)) if tk.kind == Semi => {
+            iterator.next();
+            return Ok(STMTReturnVoid(false));
+        }
         Some(Common(tk)) if expressions::starts_with(&tk.kind) => {}
-        _ => return Err("Enter a valid expression after return".into()),
+        _ => return Err("Expected `;` or a value after `return`".into()),
     }
 
     let mut values = vec![expressions::parse(syms, iterator)?];
@@ -36,5 +40,17 @@ pub fn work(
         Ok(STMTReturn(values.remove(0)))
     } else {
         Ok(STMTReturnTuple(values))
+    }
+}
+
+/// `_`: the implicit form of `return;`. Like any implicit return, it is the last thing of its block
+/// and has no `;`.
+pub fn wild(iterator: &mut ContextIterator<'_>) -> Result<Node, String> {
+    match iterator.peek() {
+        None => Ok(STMTReturnVoid(true)),
+        Some(Common(tk)) if tk.kind == Semi => {
+            Err("the implicit return `_` has no `;`: write `_` or `return;`".into())
+        }
+        _ => Err("the implicit return `_` has to be the last thing of its block".into()),
     }
 }

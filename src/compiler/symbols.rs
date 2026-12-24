@@ -12,6 +12,7 @@ use crate::{
             lambda::Arg,
             types::{CarlaType, Variadic},
         },
+        probe,
         scanner::FileId,
     },
     morgana::MorganaType,
@@ -491,6 +492,14 @@ impl Symbols {
             .map(|(depth, _)| depth)
     }
 
+    /// The names of the types that exist here.
+    pub fn type_names(&self) -> Vec<String> {
+        let all = self.stack.iter().flatten();
+        all.filter(|(_, s)| matches!(s, Symbol::BType(_) | Symbol::TypeAlias(_)))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// How many scopes are open.
     pub fn depth(&self) -> usize {
         self.stack.len()
@@ -641,6 +650,12 @@ impl Symbols {
     }
 
     pub fn push<T: ToString>(&mut self, id: T, sym: Symbol) {
+        if let Symbol::Variable(Some(ty), _, false) = &sym {
+            if probe::on() {
+                probe::typed(&id.to_string(), ty);
+            }
+        }
+
         let Some(top) = self.stack.last_mut() else {
             eprintln!("Stack trace:\n{}", Backtrace::force_capture());
 

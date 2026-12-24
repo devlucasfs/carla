@@ -1,57 +1,60 @@
 const io := @import("stdio");
+..@import("json");
+..@import("reflect");
 
--- Runa decides at compile time which block exists, from --larch
-void banner = fn() {
-    constexpr(runa: os == NO_OS)
-    {   io.println("Carla on bare metal: no OS, no libc, just a UART"); }
+using Address = |
+    string `json:"street"`,
+    uint16 `json:"number"`
+|;
 
-    constexpr(runa: os ~= NO_OS)
-    {   io.println("Carla on an OS: a static binary, no libc"); }
+using Person = |
+    int     `id:"id" json:"user_id"`,
+    string  `id:"name"`,
+    byte    `id:"age"`,
+    float64 `id:"height"`,
+    Address `json:"address"`
+|;
 
-    io.printf("int = % bits, pointers = % bits\n\n", sizeof(int) * 8, sizeof(byte*) * 8);
+void show = fn(c_strz title, Person* p) {
+    let text := @json(p);               -- value -> JSON
+    io.printf("%: %\n", title, text);
+    text.deinit();
 }
 
-int escape = fn(float32 cx, float32 cy) {
-    let x := 0 as float32;
-    let y := 0 as float32;
-    let n := 0;
-    while n < 40 {
-        let xx := x * x;
-        let yy := y * y;
-        if xx + yy > .(4 as float32) { return n; }
-        y = .(2 as float32) * x * y + cy;
-        x = xx - yy + cx;
-        n++;
-    }
-    n
+-- The name of the member only exists at run time, like FieldByName(name).Set(v) in Go
+void set_age = fn(Person* p, c_strz name, byte value) {
+    if @setfield(p, "id", name, value) { io.printf("set %: ok\n", name); }
+    else { io.printf("set %: there is no such byte\n", name); }
 }
 
-void mandelbrot = fn(int w, int h) {
-    let palette := " .:-=+*#%@";
-    let line := .[byte; 128] {::};      -- only reserves the space
-    let row := 0;
-    while row < h {
-        let cy := .(row as float32) * .(2.4 as float32) / .(h as float32) - .(1.2 as float32);
-        let col := 0;
-        while col < w {
-            let cx := .(col as float32) * .(3.0 as float32) / .(w as float32) - .(2.1 as float32);
-            line[col] = palette[escape(cx, cy) * 9 / 40];
-            col++;
-        }
-        line[w] = 10 as byte;
-        write(1, &line as byte*, .(w + 1) as uint);
-        row++;
+void load = fn(c_strz text) {
+    if let p, ok, error, at := @json(text, Person); ok {
+        show("read", &p);
+        io.printf("%:#\n", p);                  -- the value as Carla writes it
+
+        set_age(&p, "age", 30 as byte);
+        set_age(&p, "agee", 30 as byte);
+        @setfield(&p, "id", "height", 1.80);    -- a literal name is checked by the compiler
+
+        let ptr := &p;
+        @field(ptr, 0) += 1;                    -- by position
+
+        show("changed", &p);
+        @jsonfree(&p);
+    } else {
+        io.printf("byte %: %\n", at, error);
     }
 }
 
 @_start
 int main = fn() {
-    banner();
-    mandelbrot(64, 22);
+    io.printf("Person is a % with % members\n", @kind(Person), @fieldcount(Person));
 
-    let big := .(1 as uint256) << 200;
-    io.printf("\n2^200 + 1 = %\n", big + 1);
-    float64 third = .(1 as float64) / 3;
-    io.printf("1/3 = %\n", third);
+    let empty := @zero(Person);
+
+    show("zero", &empty);
+
+    load("{\"name\": \"Lucas\", \"age\": 14, \"height\": 1.75, \"user_id\": 7, \"address\": {\"street\": \"Main St\", \"number\": 12}}");
+    load("{\"name\": \"Lucas\", \"age\": 300}");
     0
 }

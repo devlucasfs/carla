@@ -5,6 +5,7 @@ use crate::{
         nesting::Context::{Block, Common},
         node::Node::{self, InternalType, Nop},
         patterns::types,
+        probe::{self, What},
         scanner::{
             Token,
             TokenKind::{Identifier, Semi, Sign},
@@ -40,6 +41,7 @@ pub fn work(
                 Ok(_) => return Err("A type alias need a valid type after the =".into()),
             };
 
+            probe::declare(What::Type, identifier, Some(&ty), syms);
             syms.push(
                 abi::sym_name_by_abi(syms, name),
                 Symbol::TypeAlias(Box::from(ty)),

@@ -2,12 +2,12 @@ use crate::{
     compiler::{
         iterator::ContextIterator,
         nesting::Context::{Block, Common},
-        node::Node::{self, Declaration, Expression},
+        node::Node::{self, Declaration, Expression, STMTReturnVoid},
         patterns::{self, expressions},
         scanner::{
             Keywords::Else,
             PBB::{Brace, Paren},
-            TokenKind::{Colon, Comma, Identifier, Keyword, Semi},
+            TokenKind::{Colon, Comma, Identifier, Keyword, Semi, Wild},
         },
         symbols::{
             Symbol::{BType, TypeAlias},
@@ -79,6 +79,17 @@ fn inline(
         let Some(Common(first)) = it.next() else {
             return Err(err.into());
         };
+
+        // `if a : _ else : b()`
+        if first.kind == Wild
+            && allow_else
+            && matches!(it.peek(), Some(Common(tk)) if tk.kind == Keyword(Else))
+        {
+            return Ok(Body {
+                nodes: vec![STMTReturnVoid(true)],
+                braced: false,
+            });
+        }
 
         let node = patterns::handler(it, syms, first).unwrap();
         if matches!(node, Declaration(_)) {

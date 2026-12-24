@@ -7,6 +7,7 @@ use std::{
 use crate::{
     compiler::{
         abi,
+        builtin::pretty,
         iterator::ContextIterator,
         nesting::Context::{self, Block, Common},
         node::Node::{self, Expression, STMTReturnTuple},
@@ -828,6 +829,29 @@ pub fn adapt_float(value: &Compiled, to: &CarlaType) -> Compiled {
     }
 }
 
+/// The value of a `case` where the `switch` is over a `to`: a literal takes that type, and any other
+/// integer has to have the same size.
+pub fn adapt_case(value: &Compiled, to: &CarlaType) -> Result<Compiled, String> {
+    let int = |t: &CarlaType| morgana_of(t).filter(is_int);
+    if int(to).is_none() {
+        return Ok(adapt_float(value, to));
+    }
+
+    let value = match value {
+        Compiled::Const(e @ (Expr::Integer(..) | Expr::Big(..))) => Compiled::Const(adapt(e.clone(), to)?),
+        other => other.clone(),
+    };
+    let ty = value.expr().ty();
+    if int(&ty).is_some() && type_layout(&ty)?.0 != type_layout(to)?.0 {
+        return Err(format!(
+            "a `case` of type `{}` in a `switch` over a `{}` (there is no implicit conversion; use `as`)",
+            ty.to_string(),
+            to.to_string()
+        ));
+    }
+    Ok(value)
+}
+
 /// A float is never mixed with another type, not even one of the same size. An integer of more than
 /// 64 bits, only with one of the same size.
 pub fn same_float(got: &CarlaType, want: &CarlaType) -> Result<(), String> {
@@ -955,8 +979,21 @@ fn fold_logical(op: BinOp, l: &Expr, r: &Expr, ty: &CarlaType) -> Option<Expr> {
     }
 }
 
+/// `nil`, whatever the pointer type it was given.
+fn is_null(e: &Expr) -> bool {
+    match e {
+        Expr::Nil => true,
+        Expr::Cast(inner, ty) => is_ptr(ty) && is_null(inner),
+        _ => false,
+    }
+}
+
 fn fold_binary(op: BinOp, l: &Expr, r: &Expr, ty: &CarlaType) -> Result<Option<Expr>, String> {
     use BinOp::*;
+
+    if matches!(op, Eq | Ne) && is_null(l) && is_null(r) {
+        return Ok(Some(Expr::Boolean(op == Eq, ty.clone())));
+    }
 
     if op.is_logical() {
         return Ok(fold_logical(op, l, r, ty));
@@ -2066,7 +2103,8 @@ fn any_slot(syms: &Symbols, value: Expr) -> Result<(Expr, CarlaType), String> {
     Ok((Expr::TempRef(Box::new(value), slot.clone()), slot))
 }
 
-/// `"<type name>"::to_string()`: the `string` that names the type of a `[]any` value.
+/// `"<type name>"::to_string()`: the `string` that names the type of a `[]any` value. After its NUL
+/// there is what `%:#` needs, if the program has one (see `builtin::pretty`).
 fn type_name(syms: &Symbols, ty: &CarlaType) -> Result<Expr, String> {
     let cstrz = builtin(syms, DEFAULT_CSTRZ)?;
     let full = abi::extension_symbol(&cstrz, DEFAULT_TO_STRING);
@@ -2080,7 +2118,13 @@ fn type_name(syms: &Symbols, ty: &CarlaType) -> Result<Expr, String> {
     };
 
     let ret = symbol_ty(&full, sym)?;
-    let receiver = self_ref(Expr::String(ty.to_string(), cstrz), true)?;
+    let mut name = ty.to_string();
+    if syms.modules.has_pretty() {
+        // one char per byte, like any literal
+        let shape = pretty::describe(ty);
+        name = format!("{name}\0{shape}").bytes().map(char::from).collect();
+    }
+    let receiver = self_ref(Expr::String(name, cstrz), true)?;
 
     let label = format!("c_strz.{DEFAULT_TO_STRING}");
     let (full, ret, _) = pick_overload(syms, &full, &label, ret, vec![])?;
@@ -3340,6 +3384,26 @@ pub fn bool_value(b: bool, syms: &Symbols) -> Result<Expr, String> {
 /// A `c_strz` literal, like `"text"`.
 pub fn cstr_value(s: impl Into<String>, syms: &Symbols) -> Result<Expr, String> {
     Ok(Expr::String(s.into(), builtin(syms, DEFAULT_CSTRZ)?))
+}
+
+/// A `c_strz` literal with the bytes of `s`: a literal holds one char per byte (see the scanner).
+pub fn bytes_value(s: &str, syms: &Symbols) -> Result<Expr, String> {
+    cstr_value(s.bytes().map(char::from).collect::<String>(), syms)
+}
+
+/// `value` where a `ty` is expected: a literal takes that type, anything else stays as it is.
+pub fn adapt_value(value: Expr, ty: &CarlaType) -> Result<Expr, String> {
+    adapt(value, ty)
+}
+
+/// `ptr.*`
+pub fn deref_value(ptr: Expr) -> Result<Expr, String> {
+    make_deref(ptr)
+}
+
+/// `value as ty`.
+pub fn cast_value(value: Expr, ty: &CarlaType, syms: &Symbols) -> Result<Expr, String> {
+    make_cast(value, ty.clone(), syms)
 }
 
 /// An anonymous tuple value `|T0, T1, ..| { v0, v1, .. }` made of `items`.

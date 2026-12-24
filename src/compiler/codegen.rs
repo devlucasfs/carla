@@ -4,7 +4,7 @@ use crate::{
     compiler::{
         node::Node::{
             self, Declaration, Declare, Expression, Extension, Function, Namespace, Nop, STMTDefer,
-            STMTReturn, STMTReturnTuple, Unfoldable,
+            STMTReturn, STMTReturnTuple, STMTReturnVoid, Unfoldable,
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
                 self, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
@@ -12,7 +12,7 @@ use crate::{
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
-        }, visitor, wide,
+        }, probe, visitor, wide,
     }, morgana::{
         self, MorganaContext, MorganaExpr, MorganaGenerator,
         MorganaType::{self, Void},
@@ -27,6 +27,13 @@ pub struct Codegen {
     pub loops: Vec<(String, String)>,
     pub value_to: Option<String>,
     pub ret: Option<CarlaType>,
+    /// Where the nodes are, and how many there were after the list (see `Node::Lines`).
+    pub lines: (Vec<probe::Loc>, usize),
+    /// Label of the end of the function, where a `return;` goes.
+    pub end: String,
+    /// The `defer`s of this block so far, and the ones of the blocks around it.
+    pub defers: Vec<Compiled>,
+    pub outer_defers: Vec<Compiled>,
     /// Type of the variables that a block or a branch can give a value to (see `value_to`).
     pub dests: HashMap<String, CarlaType>,
 
@@ -604,30 +611,22 @@ impl Codegen {
     pub fn generate(&mut self, sym: &mut Symbols, ret: Option<CarlaType>) -> String {
         self.ret = ret.clone();
 
-        let mut defers = vec![];
-
-        let make_defers =
-            |r: &mut Codegen, sym: &mut Symbols, defers: &mut Vec<Compiled>| {
-                let mut d = defers.clone();
-
-                while let Some(defer) = d.pop() {
-                    let mut morg =
-                        MorganaExpr::new(MorganaContext::Declaration, sym);
-
-                    morg.registers = r.registers.clone();
-
-                    _ = morg.to_morgana(&defer);
-                    morgana::write(r, &morg.out);
-                }
-            };
-
         while !self.nodes.is_empty() {
             let next = self.nodes.get(1).cloned();
-            match (self.nodes.remove(0), next.as_ref()) {
+            let node = self.nodes.remove(0);
+            if let Node::Lines(lines) = node {
+                self.lines = (lines, self.nodes.len());
+                continue;
+            }
+            let (lines, count) = &self.lines;
+            if let Some(at) = lines.get(count.wrapping_sub(self.nodes.len() + 1)) {
+                probe::here(*at);
+            }
+            match (node, next.as_ref()) {
                 (Nop, _) => {}
 
                 (Node::Export, _) => self.emit("export"),
-                (STMTDefer(expr), _) => defers.push(expr),
+                (STMTDefer(expr), _) => self.defers.push(expr),
 
                 (Declaration(decl), Some(Node::ConceptFn(cf))) => {
                     self.nodes.remove(0);
@@ -691,31 +690,48 @@ impl Codegen {
 
                     let ret_ty = decl._type.clone().unwrap().as_ref().clone();
 
-                    sym.push_scope();
+                    let compile = |sym: &mut Symbols| {
+                        sym.push_scope();
 
-                    for (name, ty) in &params {
-                        sym.push(
-                            name,
-                            Variable(Some(Box::new(ty.clone())), true, false),
-                        );
-                    }
-
-                    let runner = match &func.run {
-                        LambdaRunner::Scope(ctx) => visitor::work(&ctx, sym),
-                        LambdaRunner::Expr(expr) => {
-                            vec![Expression(expr.clone(), true)]
+                        for (name, ty) in &params {
+                            sym.push(
+                                name,
+                                Variable(Some(Box::new(ty.clone())), true, false),
+                            );
                         }
-                        _ => todo!(),
+
+                        let runner = match &func.run {
+                            LambdaRunner::Scope(ctx) => visitor::work(&ctx, sym),
+                            LambdaRunner::Expr(expr) => {
+                                vec![Expression(expr.clone(), true)]
+                            }
+                            _ => todo!(),
+                        };
+
+                        let mut cgen = Codegen::new(runner);
+                        let body = cgen.function_body(sym, ret_ty);
+
+                        if matches!(&func.run, LambdaRunner::Scope(_)) {
+                            sym.pop_scope();
+                        }
+
+                        sym.pop_scope();
+                        body
                     };
 
-                    let mut cgen = Codegen::new(runner);
-                    let body = cgen.generate(sym, Some(ret_ty));
-
-                    if matches!(&func.run, LambdaRunner::Scope(_)) {
-                        sym.pop_scope();
-                    }
-
-                    sym.pop_scope();
+                    let body = if probe::in_user_code() {
+                        // an error in this function doesn't hide the ones of the next functions
+                        let before = sym.clone();
+                        match probe::attempt(|| compile(sym)) {
+                            Some(body) => body,
+                            None => {
+                                *sym = before;
+                                continue;
+                            }
+                        }
+                    } else {
+                        compile(sym)
+                    };
 
                     let ctype = decl._type.unwrap();
 
@@ -833,9 +849,9 @@ impl Codegen {
                             ));
                         }
 
-                        make_defers(self, sym, &mut defers);
-
+                        // a `void` one goes on to the end of the block, which runs the defers
                         if ret_t.to_morgana() != Void {
+                            self.leave(sym);
                             morgana::ret(self, &result);
                         }
                     } else if is_eof {
@@ -844,7 +860,6 @@ impl Codegen {
                                 require(expressions::same_float(&ty, want));
                             }
                             self.emit(morgana::ir_store(&dest, &result));
-                            make_defers(self, sym, &mut defers);
                         }
                     }
                 }
@@ -919,7 +934,10 @@ impl Codegen {
                         // function's return.
                         let dest = self.value_to.clone();
                         self.conditional(sym, &c, dest);
-                    } else if c.ty.is_some() && is_last && ret.is_some() {
+                    } else if c.ty.as_ref().is_some_and(|t| t.to_morgana() != Void)
+                        && is_last
+                        && ret.is_some()
+                    {
                         let ret_t = ret.clone().unwrap();
                         let ty = c.ty.clone().unwrap();
 
@@ -935,9 +953,9 @@ impl Codegen {
                         self.alloc_dest(&result, &ty);
                         self.conditional(sym, &c, Some(result.clone()));
 
-                        make_defers(self, sym, &mut defers);
-
+                        // a `void` one goes on to the end of the block, which runs the defers
                         if ret_t.to_morgana() != Void {
+                            self.leave(sym);
                             morgana::ret(self, &result);
                         }
                     } else {
@@ -1005,10 +1023,33 @@ impl Codegen {
                         ));
                     }
 
-                    make_defers(self, sym, &mut defers);
-
                     if ret_t.to_morgana() != Void {
+                        self.leave(sym);
                         morgana::ret(self, &result);
+                    } else {
+                        self.leave_void(sym);
+                    }
+                }
+
+                (STMTReturnVoid(implicit), _) => {
+                    if implicit && self.value_to.is_some() {
+                        CompilerOutputs::fatal(
+                            "`_` has no value, and this block needs one",
+                        );
+                    }
+
+                    match &ret {
+                        None => CompilerOutputs::fatal(
+                            "`return` outside of a function",
+                        ),
+                        Some(ty) if ty.to_morgana() != Void => {
+                            CompilerOutputs::fatal(format!(
+                                "`{}` returns nothing, because the expected type is {}",
+                                if implicit { "_" } else { "return;" },
+                                ty.to_string()
+                            ));
+                        }
+                        Some(_) => self.leave_void(sym),
                     }
                 }
 
@@ -1070,7 +1111,7 @@ impl Codegen {
                         &names,
                     ));
 
-                    make_defers(self, sym, &mut defers);
+                    self.leave(sym);
                     morgana::ret(self, &result);
                 }
 
@@ -1160,7 +1201,8 @@ impl Codegen {
             }
         }
 
-        make_defers(self, sym, &mut defers);
+        let defers = self.defers.clone();
+        self.run_defers(sym, &defers);
 
         if ret.is_none() {
             for (name, params) in sym.take_concept_instantiations() {
@@ -1178,7 +1220,7 @@ impl Codegen {
                     }
                     let runner = visitor::work(&cf.body, sym);
                     let mut cgen = Codegen::new(runner);
-                    let body = cgen.generate(sym, Some(ret_ty.clone()));
+                    let body = cgen.function_body(sym, ret_ty.clone());
                     sym.pop_scope();
                     let args: Vec<_> = params
                         .iter()
@@ -1203,6 +1245,38 @@ impl Codegen {
     fn emit<T: ToString>(&mut self, line: T) {
         self.append(line);
         self.append("\n");
+    }
+
+    /// The body of a function. The label of its end is only there if a `return;` goes to it.
+    fn function_body(&mut self, sym: &mut Symbols, ret: CarlaType) -> String {
+        self.end = fresh_name("L");
+        let mut body = self.generate(sym, Some(ret));
+        let end = std::mem::take(&mut self.end);
+        if body.contains(&end) {
+            body.push_str(&morgana::ir_label(&end));
+            body.push('\n');
+        }
+        body
+    }
+
+    /// Runs the calls of `defers`, the last one first.
+    fn run_defers(&mut self, sym: &mut Symbols, defers: &[Compiled]) {
+        for defer in defers.iter().rev() {
+            self.eval(sym, defer);
+        }
+    }
+
+    /// What goes before leaving the function: the defers of this block and of the ones around it.
+    fn leave(&mut self, sym: &mut Symbols) {
+        let defers = [&self.outer_defers[..], &self.defers[..]].concat();
+        self.run_defers(sym, &defers);
+    }
+
+    /// `return;`
+    fn leave_void(&mut self, sym: &mut Symbols) {
+        self.leave(sym);
+        let end = self.end.clone();
+        self.emit(morgana::ir_jmp(&end));
     }
 
     fn alloc_dest(&mut self, name: &str, ty: &CarlaType) {
@@ -1259,6 +1333,8 @@ impl Codegen {
         cg.loops = self.loops.clone();
         cg.value_to = value_to;
         cg.ret = self.ret.clone();
+        cg.end = self.end.clone();
+        cg.outer_defers = [&self.outer_defers[..], &self.defers[..]].concat();
         cg.dests = self.dests.clone();
         cg.registers = self.registers.clone();
 
@@ -1288,6 +1364,8 @@ impl Codegen {
         cg.loops = self.loops.clone();
         cg.loops.push((cont, brk));
         cg.ret = self.ret.clone();
+        cg.end = self.end.clone();
+        cg.outer_defers = [&self.outer_defers[..], &self.defers[..]].concat();
         cg.dests = self.dests.clone();
         cg.registers = self.registers.clone();
 
@@ -1496,7 +1574,9 @@ impl Codegen {
             } else {
                 let pat_match = fresh_name("L");
                 for pat in &case.patterns {
-                    let pat = expressions::adapt_float(pat, &subj_ty);
+                    let pat = expressions::adapt_case(pat, &subj_ty);
+                    require(pat.as_ref().map(|_| ()).map_err(String::clone));
+                    let Ok(pat) = pat else { return };
                     let (pval, pty) = self.eval(sym, &pat);
                     require(expressions::same_float(&pty, &subj_ty));
                     let pname = self.as_name(&pval, &pty);

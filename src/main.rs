@@ -7,10 +7,11 @@ pub mod versions;
 pub mod compiler;
 pub mod morgana;
 pub mod cbinds;
+pub mod lsp;
 pub mod utils;
 
 fn main() {
-    if crate::commands::build::morgana_worker_entry() {
+    if crate::commands::build::morgana_worker_entry() || lsp::check::worker_entry() {
         return;
     }
 

@@ -8,12 +8,13 @@ use crate::{
             lambda::LambdaRunner::{Expr, Foward, Scope},
             types::{self, CarlaType, Shape, Variadic, ANY_DIM},
         },
+        probe::{self, What},
         scanner::{
             BinOP::{Greater, Less},
             Keywords::Mut,
             PBB::{Brace, Paren},
             Token,
-            TokenKind::{Arrow, BinaryOperator, Colon, Comma, Identifier, Keyword, Semi},
+            TokenKind::{Arrow, BinaryOperator, Colon, Comma, Identifier, Keyword, Semi, Wild},
         },
         symbols::{ConceptFn, ConceptParam, Signature, Symbols},
     },
@@ -169,6 +170,7 @@ pub fn parse_args(
 
             let last = args.last_mut().unwrap();
             last.ids.push(id.clone());
+            probe::declare(What::Parameter, common, Some(&last.ty), syms);
 
             if iterator.remaining() == 0 {
                 break;
@@ -325,6 +327,32 @@ pub fn peek_signature(
     signature
 }
 
+/// The parameters as text, `int a, c_strz b`, and whether there is a `self`.
+pub fn peek_params(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> (String, bool) {
+    let in_extend = syms.extending().is_some();
+    let Some(Block(Paren, ctx)) = iterator.peek_nth(1) else {
+        return Default::default();
+    };
+    let ctx = ctx.clone();
+    let Ok(header) = parse_header(&ctx, syms, in_extend) else {
+        return Default::default();
+    };
+
+    let mut params: Vec<String> = vec![];
+    if header.extension {
+        params.push(if header.mutable { "mut self" } else { "self" }.into());
+    }
+    for arg in header.args.iter().skip(header.dyn_len as usize) {
+        let ty = match &arg.variadic {
+            Some(Variadic::Any) => "[]dyn".to_string(),
+            Some(Variadic::Typed(t)) => format!("[]{}", t.to_string()),
+            None => arg.ty.to_string(),
+        };
+        params.extend(arg.ids.iter().map(|id| format!("{ty} {id}")));
+    }
+    (params.join(", "), header.extension)
+}
+
 pub fn work(
     token: &Token,
     syms: &mut Symbols,
@@ -377,6 +405,23 @@ pub fn work_in(
             let Some(Common(next)) = iterator.next() else {
                 return Err(err);
             };
+
+            // `fn() -> _;`: a function that does nothing
+            if next.kind == Wild {
+                match iterator.next() {
+                    Some(Common(semi)) if semi.kind == Semi => {}
+                    _ => return Err("Expected `;` after `-> _`".into()),
+                }
+                return Ok(Function(Lambda {
+                    run: Scope(vec![Common(next.clone())]),
+                    no_mangled: false,
+                    public: true,
+                    extension,
+                    dyn_len,
+                    mutable,
+                    args,
+                }));
+            }
 
             if !expressions::starts_with(&next.kind) {
                 return Err(err);

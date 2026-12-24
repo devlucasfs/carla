@@ -7,6 +7,7 @@ use crate::compiler::{
         lambda,
         types::{self, CarlaType},
     },
+    probe::{self, What},
     scanner::{
         file_path,
         Keywords::{Fn, Let},
@@ -238,6 +239,7 @@ pub fn work(
                     let nodes = crate::compiler::visitor::block(&value, syms);
 
                     release(syms, name)?;
+                    probe::declare(What::Variable, identifier, Some(&block_ty), syms);
                     let ty = Some(Box::new(block_ty));
                     syms.push(name, Symbol::Variable(ty.clone(), true, false));
                     syms.clear_export();
@@ -275,10 +277,17 @@ pub fn work(
                     identifier.column
                 );
                 let fname = declare_function(syms, name, ret, sig, exported, at)?;
+                if probe::on() {
+                    let (params, method) = lambda::peek_params(syms, iterator);
+                    let owner = syms.extending().map(CarlaType::to_string);
+                    probe::declare(What::Function, identifier, Some(ret), syms);
+                    probe::last(|d| (d.params, d.method, d.owner) = (params, method, owner));
+                }
                 syms.set_last_declared_fn(fname.clone());
                 fname
             } else {
                 release(syms, name)?;
+                probe::declare(What::Variable, identifier, def_type.as_deref(), syms);
                 name.clone()
             };
 

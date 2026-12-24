@@ -3,7 +3,7 @@ use crate::{
         iterator::ContextIterator,
         nesting::Context::{self, Block, Common},
         node::Node::{self, Expression, Nop},
-        patterns,
+        patterns, probe,
         symbols::{Symbol, Symbols},
     },
     utils::compiler_outputs::CompilerOutputs,
@@ -35,6 +35,13 @@ pub fn infer_declaration(syms: &mut Symbols, prev: Option<&Node>, data: &Node) {
 }
 
 pub fn work(ctx: &Vec<Context>, syms: &mut Symbols) -> Vec<Node> {
+    let (nodes, lines) = run(ctx, syms);
+    probe::lines(lines).into_iter().chain(nodes).collect()
+}
+
+/// The nodes, and where each one starts.
+pub fn run(ctx: &Vec<Context>, syms: &mut Symbols) -> (Vec<Node>, Vec<probe::Loc>) {
+    let mut lines = vec![];
     let mut nodes = vec![];
     let mut iterators = vec![ContextIterator::new(ctx.as_slice(), 0)];
     syms.push_scope();
@@ -59,6 +66,7 @@ pub fn work(ctx: &Vec<Context>, syms: &mut Symbols) -> Vec<Node> {
 
                 infer_declaration(syms, nodes.last(), &data);
                 nodes.push(data);
+                lines.push(token.into());
             }
         }
 
@@ -71,7 +79,7 @@ pub fn work(ctx: &Vec<Context>, syms: &mut Symbols) -> Vec<Node> {
         }
     }
 
-    nodes
+    (nodes, lines)
 }
 
 pub fn block(ctx: &Vec<Context>, syms: &mut Symbols) -> Vec<Node> {
