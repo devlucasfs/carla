@@ -550,8 +550,8 @@ def nopanic_shapes(K):
         ("int in = fn(int v) nopanic! { check(v) }\nint safe = fn(int v) nopanic! { in(v) + 100 }\n", lambda v: (v if v % 3 else 0) + 100),
         # mutual recursion
         ("bool even = fn(int v) { if v == 0 { return true; } odd(v - 1) }\nbool odd = fn(int v) { if v == 0 { panic!(\"odd\"); } even(v - 1) }\nint safe = fn(int v) nopanic! { if even(v % 40) { 3 } else { 4 } }\n", lambda v: 3 if v % 40 % 2 == 0 else 0),
-        # generic
-        ("T pick = fn<T>(T a, b, int v) { if v % 3 == 0 { panic!(\"g\"); } a + b }\nT both = fn<T>(T a, b, int v) nopanic! { pick(a, b, v) }\nint safe = fn(int v) { both(v, 1, v) + .(both(2 as uint8, 3 as uint8, v) as int) }\n", lambda v: v + 6 if v % 3 else 0),
+        # with a concept
+        ("concept Adds = T where (T) T.add_to(T);\nextend Adds for int { int add_to = fn(self, int o) { self.* + o } }\nextend Adds for uint8 { uint8 add_to = fn(self, uint8 o) { self.* + o } }\nT pick = fn<T: Adds>(T a, b, int v) { if v % 3 == 0 { panic!(\"g\"); } a.add_to(b) }\nT both = fn<T: Adds>(T a, b, int v) nopanic! { pick(a, b, v) }\nint safe = fn(int v) { both(v, 1, v) + .(both(2 as uint8, 3 as uint8, v) as int) }\n", lambda v: v + 6 if v % 3 else 0),
         # methods
         ("using num = |int|;\nextend num { int get = fn(self) { check(self->0.*) } int safe = fn(self) nopanic! { self.*.get() * 2 } }\nnum make = fn(int v) { return v,; }\nint safe = fn(int v) { let n := make(v); n.safe() }\n", lambda v: v * 2 if v % 3 else 0),
         # with a namespace, and as `->`

@@ -237,6 +237,22 @@ impl CarlaType {
         data.clone()
     }
 
+    /// The type `T` of a function with concepts, which only who calls it knows.
+    pub fn opaque(name: &str) -> Self {
+        Self {
+            base: Some(Base { id: name.to_string(), symbol: Symbol::Opaque }),
+            ..Default::default()
+        }
+    }
+
+    /// `T` itself, and not a pointer to it.
+    pub fn is_opaque(&self) -> bool {
+        self.levels == 0
+            && self.tuple.is_empty()
+            && self.dim.is_empty()
+            && matches!(&self.base, Some(Base { symbol: Symbol::Opaque, .. }))
+    }
+
     pub fn base_id(&self) -> Option<&str> {
         self.base.as_ref().map(|b| b.id.as_str())
     }
@@ -430,6 +446,7 @@ impl CarlaType {
             match &base.symbol {
                 BType(btype) => return btype.clone(),
                 TypeAlias(alias) => return alias.to_morgana(),
+                Symbol::Opaque => return MorganaType::Ptr,
                 _ => unreachable!(),
             }
         }
@@ -545,6 +562,12 @@ fn parse_array_body(
         return Err(format!("Unexpected tokens after the element type. {usage}"));
     }
 
+    if elem.is_opaque() {
+        return Err(format!(
+            "an array can't have a `{}` inside: its size is only known by who calls the function",
+            elem.to_string()
+        ));
+    }
     if elem.levels > 0 {
         return Err("Arrays of pointers (`.[T*; N]`) aren't supported yet".into());
     }
@@ -638,6 +661,13 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
         }
 
         let ty = parse_type(syms, iterator)?;
+        if ty.is_opaque() {
+            return Err(format!(
+                "a tuple can't have a `{0}` inside: its size is only known by who calls the function \
+                 (a `{0}*` can be)",
+                ty.to_string()
+            ));
+        }
         types.push(ty);
 
         // optional Go-like note right after the member type: |string `id:"name"`|
@@ -715,8 +745,11 @@ fn parse_base(
         return Ok(ty);
     }
 
-    // the `T` of a generic function
+    // the `T` of a function with concepts
     if let Some(mut ty) = syms.type_var(id).cloned() {
+        if strict && matches!(iterator.peek(), Some(Context::Common(t)) if t.kind == Dot) {
+            return Err(format!("there are no types inside of `{id}`"));
+        }
         while matches!(iterator.peek(), Some(Context::Common(t)) if t.kind == MathOperator(Star)) {
             iterator.next();
             ty.levels += 1;

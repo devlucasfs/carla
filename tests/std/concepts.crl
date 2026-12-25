@@ -1,0 +1,102 @@
+-- Functions with concepts: one for all the types, with a hidden table
+const io := @import("stdio");
+concept Any = T where _;
+concept Scalar = T where (T) T.plus(T) && (int) T.compare(T);
+concept Named = T where (c_strz) T.name;
+concept Made = T where (T) T.make(int);
+concept Both = Scalar + Named;
+concept Send = T;
+using big = |int, int, |int8, int64|, int|;
+using small = |int8, int8, int8|;
+
+extend Scalar for int { int plus = fn(self, int o) { self.* + o } int compare = fn(self, int o) { self.* - o } }
+extend Scalar + Named for int8 {
+    int8 plus = fn(self, int8 o) { self.* + o } int compare = fn(self, int8 o) { .(self.*) as int - o as int }
+    c_strz name = fn(self) { "int8" }
+}
+extend Scalar + Named for float64 {
+    float64 plus = fn(self, float64 o) { self.* + o }
+    int compare = fn(self, float64 o) { if self.* < o { return -1; } if self.* > o { return 1; } 0 }
+    c_strz name = fn(self) { "float64" }
+}
+extend Both + Send for big {
+    big plus = fn(self, big o) { let b := &o; return self->0.* + b->0.*, 2, |int8, int64| { 1 as int8, 2 as int64 }, self->3.* + b->3.*; }
+    int compare = fn(self, big o) { let b := &o; self->0.* - b->0.* }
+    c_strz name = fn(self) { "big" }
+}
+extend big { int f0 = fn(self) { self->0.* } int f3 = fn(self) { self->3.* } }
+extend small { int8 f0 = fn(self) { self->0.* } int8 f1 = fn(self) { self->1.* } int8 f2 = fn(self) { self->2.* } }
+extend Made for int { int make = fn(int n) { n * 2 } }
+extend Made for big { big make = fn(int n) { return n, n, |int8, int64| { 1 as int8, 2 as int64 }, n * 3; } }
+
+T sum = fn<T: Scalar>(T a, T* b, T c) { let x := a.plus(b.*); x = x.plus(c); x }
+T sum2 = fn<T>(T: Scalar a, T* b, T c) { a.plus(b.*)::plus(c) }
+T most = fn<T: Scalar>(T* v, int n) { let m := v[0]; let i := 1; while i < n { let now := v[i]; if now.compare(m) > 0 { m = now; } i++; } m }
+void turn = fn<T: Any>(T* a, T* b) { let t := a.*; a.* = b.*; b.* = t; }
+void shown = fn<T: Scalar + Named>(T a, T b) { let who := a.name(); let n := a.compare(b); io.printf("% %\n", who, n); turn(&a, &b); io.printf("%\n", a.compare(b)); }
+T made = fn<T: Made>(T* _like, int n) { T.make(n) }
+T pick = fn<T: Any>(bool first, T a, T b) { if first { a } else { b } }
+void sends = fn<T: Send>(T _a) { io.printf("sent %\n", @sizeof(T)); }
+big new_big = fn(int a, int b, int c) { return a, b, |int8, int64| { 1 as int8, 2 as int64 }, c; }
+small new_small = fn(int8 a, int8 b, int8 c) { return a, b, c; }
+-- a function that asks for less, or in another order, gets a table made of this one
+c_strz only_name = fn<U: Named>(U* a) { a.*.name() }
+N turned = fn<N: Named + Scalar>(N* a) { a.*.plus(a.*) }
+c_strz less = fn<T: Scalar + Named>(T a) { only_name(&a) }
+T twice_of = fn<T: Scalar + Named>(T a) { turned(&a) }
+
+-- values that live in the same places again and again
+T fib = fn<T: Scalar>(T zero, T one, int n) { let a := zero; let b := one; let i := 0; while i < n { let c := a.plus(b); a = b; b = c; i++; } a }
+T fib_deep = fn<T: Scalar>(T a, T b, int n) { if n == 0 { return a; } let next := a.plus(b); let r := fib_deep(b, next, n - 1); r }
+T spoil = fn<T: Scalar>(T a) { a = a.plus(a); a }
+T best = fn<T: Scalar>(T a, T b, T c) { let m := if a.compare(b) > 0 { a } else { b }; T d; d = m; let old := m; m = c; if d.compare(old) != 0 { return m; } if c.compare(d) > 0 { c } else { d } }
+T late = fn<T: Any>(T* v, T other) { defer turn(v, &other); v.* }
+void sort_it = fn<T: Scalar>(T* v, int n) { let i := 1; while i < n { let x := v[i]; let j := i; while j > 0 && v[j - 1].compare(x) > 0 { v[j] = v[j - 1]; j -= 1; } v[j] = x; i++; } }
+int64 far = fn<T: Any>(T* a, T* b) { let p := a + 1; p = p + 2; p = p - 1; if p == b { return @sizeof(T) as int64; } 0 as int64 }
+T firm = fn<T: Scalar>(T a, bool bad) { if bad { panic!("bad"); } a.plus(a) }
+T safe = fn<T: Scalar>(T a, bool bad) nopanic! { let r := firm(a, bad); r.plus(a) }
+A mixed = fn<A, B>(A: Scalar a, B: Named + Scalar b, A c, B* d) { io.printf("% % ", b.name(), b.compare(d.*)); a.plus(c) }
+namespace deep { T here = fn<T: Named>(T* a) { io.printf("% ", a.*.name()); hidden(a) } T hidden = fn<T: Any>(T* a) { a.* } }
+@for t in (uint256, float128, uint8, int16, float32) { extend Scalar for $t { $t plus = fn(self, $t o) { self.* + o } int compare = fn(self, $t o) { .(self.* > o) as int - .(self.* < o) as int } } }
+
+-- what is written is also what is read
+T over = fn<T: Scalar>(T* v, T a) { let x := a; x = x.plus(x); v.* = x.plus(v.*); v[0] = v[0].plus(v[0]); x = v.*; x = v.*.plus(x); x }
+T own_place = fn<T: Scalar>(T* v) { defer turn(v, v + 1); v.*.plus(v[1]) }
+T through = fn<T: Scalar>(T* v, bool deep) { if deep { return own_place(v); } let r := v.*; r = own_place(v); r.plus(v.*) }
+
+void more = fn(big g) {
+    let one := 1; let small_one := 1 as int8; let f := 1.5;
+    io.printf("% % %\n", less(g), less(f), twice_of(f)); let tw := twice_of(g); io.printf("%\n", tw.f3());
+    io.printf("% % %\n", fib(0, 1, 30), fib(0.0, 0.5, 10), fib(0 as int8, 1 as int8, 11));
+    io.printf("% %\n", fib_deep(0, 1, 20), fib_deep(0.0, 0.5, 10)); let fg := fib_deep(g, g, 5); let fh := fib(g, g, 5); io.printf("% %\n", fg.f3(), fh.f3());
+    let same := g; let more := spoil(same); io.printf("% %\n", same.f3(), more.f3());
+    io.printf("% % %\n", best(1, 2, 3), best(7, 2, 3), best(1.5, 9.5, 3.5));
+    let x := 5; let y := late(&x, 8); io.printf("% %\n", x, y);
+    let v := .[int16; 6] { 5 as int16, -3 as int16, 9 as int16, 0 as int16, 2 as int16, -8 as int16 }; sort_it(&v as int16*, 6); for let i : 0..6 { io.printf("% ", v[i]); }
+    let w := .[float32; 4] { 5.5 as float32, -3.0 as float32, 9.25 as float32, 0.0 as float32 }; sort_it(&w as float32*, 4); for let i : 0..4 { io.printf("% ", w[i]); }
+    io.println("");
+    io.printf("% % %\n", far(&v[0], &v[2]), far(&w[0], &w[2]), far(&small_one, &small_one));
+    io.printf("% % %\n", safe(4, false), safe(4, true), safe(2.5, false)); let sg := safe(g, true); let sh := safe(g, false); io.printf("% %\n", sg.f3(), sh.f3());
+    let mi := mixed(1, 2.5, 3, &f); io.printf("%\n", mi); let mg := mixed(g, small_one, g, &small_one); io.printf("%\n", mg.f3());
+    let o1 := 3; let o2 := over(&o1, 5); let o3 := g; let o4 := over(&o3, g); io.printf("% % % %\n", o1, o2, o3.f3(), o4.f3());
+    let t1 := .[float64; 2] { 1.5, 4.0 }; let t2 := &t1 as float64*; let t3 := through(t2, true); let t4 := through(t2, false); io.printf("% % % %\n", t3, t4, t1[0], t1[1]);
+    let u1 := .[int8; 2] { 1 as int8, 4 as int8 }; let u2 := through(&u1 as int8*, false); io.printf("% %\n", u2, u1[0]);
+    let he := deep.here(&g); io.printf("%\n", he.f3());
+    let huge := 1 as uint256 << 200; let hs := sum(huge, &huge, huge); io.printf("% ", hs == huge * 3); let q := 1.5 as float128; let qs := sum(q, &q, q); io.printf("%\n", qs as float64);
+}
+@_start
+int main = fn() {
+    let i := 5; io.printf("% %\n", sum(1, &i, 3), sum2(1, &i, 3));
+    let b := 7 as int8; io.printf("%\n", sum(100 as int8, &b, 3 as int8));
+    let f := 2.5; io.printf("% %\n", sum(1.25, &f, 3.0), sum2(0.5, &f, 0.5));
+    let g := new_big(1, 2, 40);
+    let r := sum(g, &g, g); io.printf("% % %\n", r.f0(), r.f3(), g.f0());
+    let v := .[int; 4] { 3, 9, 4, 1 }; io.printf("%\n", most(&v as int*, 4));
+    let w := .[float64; 3] { 3.5, 1.0, 4.25 }; io.printf("%\n", most(&w as float64*, 3));
+    shown(1 as int8, 5 as int8); shown(2.5, 1.0); shown(r, g); io.printf("% %\n", r.f0(), g.f0());
+    let s := new_small(1 as int8, 2 as int8, 3 as int8); let z := new_small(4 as int8, 5 as int8, 6 as int8); turn(&s, &z); io.printf("% % % %\n", s.f0(), s.f1(), s.f2(), z.f2());
+    let m := made(&g, 6); io.printf("% % %\n", m.f0(), m.f3(), made(&i, 21));
+    io.printf("% %\n", pick(true, 1, 2), pick(false, 1.5, 2.5)); let q := pick(false, g, r); io.printf("%\n", q.f3());
+    sends(g); more(g);
+    0
+}

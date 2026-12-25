@@ -3,7 +3,7 @@ use crate::compiler::{
     nesting::Context::Common,
     node::Node::{self, Declaration, Declare, Function},
     patterns::{
-        declaration, generic,
+        concept_fn, declaration,
         r#extern::Extern::Variable,
         lambda::{self, Arg, LambdaRunner},
         types::CarlaType,
@@ -29,7 +29,7 @@ pub fn work(
     };
 
     // it is declared where it is: its body is only read when something calls it
-    if generic::follows(iterator) {
+    if concept_fn::follows(iterator) {
         while !matches!(iterator.next(), None | Some(Common(Token { kind: Semi, .. }))) {}
         return Ok(Node::Nop);
     }

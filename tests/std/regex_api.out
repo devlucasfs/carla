@@ -1,0 +1,24 @@
+ok 1 error -1 groups 3
+before <> 0
+1 <12-2026> 3 10
+<12> <2026> <> 0
+<> <> 0 0
+0 <>
+<12-2026> 3 0
+<1-27x> 15 1
+again 0
+whole 1 0 count 2
+on 2026/12 $1  $a $, or 27/1x $1  $a $
+same
+a  b
+1 1 1
+1 0
+7-8
+1 0
+2 0
+a(b ok 0 error 3 finds 0
+a) ok 0 error 1 finds 0
+a{3,2} ok 0 error 5 finds 0
+a{1001} ok 0 error 6 finds 0
+depth 200 ok 1 groups 200
+depth 201 ok 0 groups 0

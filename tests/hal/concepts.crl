@@ -1,0 +1,38 @@
+-- Functions with concepts, with values of sizes that aren't the one of a word
+..@import("hal");
+concept Any    = T where _;
+concept Scalar = T where (T) T.plus(T) && (int) T.compare(T);
+concept Made   = T where (T) T.make(int);
+concept Wide   = Scalar + Made;
+using three = |uint8, uint8, uint8|;
+extend Wide for three {
+    three plus = fn(self, three o) { let b := &o; return self->0.* + b->0.*, self->1.* + b->1.*, self->2.* + b->2.*; }
+    int compare = fn(self, three o) { let b := &o; self->0.* as int - b->0.* as int }
+    three make = fn(int n) { return n as uint8, 2 as uint8, .(n * 2) as uint8; }
+}
+extend three { int all = fn(self) { .(self->0.* as int) + .(self->1.* as int) * 10 + self->2.* as int } }
+@for t in (uint8, int, int32, int64, float32) { extend Wide for $t {
+    $t plus = fn(self, $t o) { self.* + o }
+    int compare = fn(self, $t o) { .(self.* > o) as int - .(self.* < o) as int }
+    $t make = fn(int n) { n as $t }
+} }
+T sum = fn<T: Scalar>(T* v, int n) { let all := v[0]; let i := 1; while i < n { all = all.plus(v[i]); i++; } all }
+T most = fn<T>(T: Scalar a, T b) { if a.compare(b) > 0 { a } else { b } }
+void turn = fn<T: Any>(T* a, T* b) { let t := a.*; a.* = b.*; b.* = t; }
+T many = fn<T: Wide>(T* like, int n) { let one := T.make(n); one = one.plus(like.*); most(one, like.*) }
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    @for t in (uint8, int, int32, int64, float32) {
+        let a$t := .[$t; 4] { 3 as $t, 40 as $t, 5 as $t, 60 as $t }; let at$t := &a$t as $t*;
+        turn(at$t, at$t + 3);
+        out.print(sum(at$t, 4) as int32); out.print(" "); out.print(most(at$t[0], at$t[1]) as int32); out.print(" ");
+        out.print(at$t[3] as int32); out.print(" "); out.println(many(at$t, 21) as int32);
+    }
+    let x := three.make(4); let y := three.make(9); turn(&x, &y); let z := most(x, y); let w := many(&x, 7);
+    out.print(x.all()); out.print(" "); out.print(z.all()); out.print(" "); out.println(w.all());
+    out.println("done"); out.flush();
+    0
+}

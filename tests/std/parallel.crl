@@ -9,7 +9,7 @@ extend pair {
     bool equals = fn(self, pair o) { let b := &o; self->0.* == b->0.* }
 }
 uint64 next = fn(uint64* x) { let v := x.*; v = v ^ .(v << 13); v = v ^ .(v >> 7); v = v ^ .(v << 17); x.* = v; v }
-bool order = fn<T>(T* v, ulong n) { let i := 1 as ulong; while i < n { if v[i] < v[i - 1] { return false; } i++; } true }
+bool order = fn<T: Ordered>(T* v, ulong n) { let i := 1 as ulong; while i < n { if v[i].compare(v[i - 1]) < 0 { return false; } i++; } true }
 
 -- how: 0 at random, 1 already sorted, 2 backwards, 3 few different, 4 all the same
 @for t in (int8, uint16, int32, uint64, float64) {
@@ -48,9 +48,11 @@ void products = fn(ulong n, ulong m, ulong w) {
     let c := a.mul(b); let d := par_mul(a, b); let same := true; i = 0 as ulong; while i < n * w { if c.at(i / w, i % w) != d.at(i / w, i % w) { same = false; } i++; }
     io.printf("product % % %\n", d.lines(), d.columns(), same); a.deinit(); b.deinit(); c.deinit(); d.deinit();
 }
--- the address of one version of a generic function
-void adds = fn<T>(T* to, T* what) { to.* = to.* + what.*; }
-ulong size_in = fn<T, U>(T* a, U* b) { .(@sizeof(T) as ulong) * 100 + .(@sizeof(U) as ulong) }
+-- the address of a function with a concept, which gets the table before the rest
+void adds = fn<T: Summed>(T* to, T* what) { to.* = to.*.plus(what.*); }
+void twice = fn<T: Summed>(T* to, T* what) { let f := ::adds<T>; fn f(@vtable(T), to, what); fn f(@vtable(T), to, what); }
+ulong size_in = fn<T: Any, U: Any>(T* a, U* b) { .(@sizeof(T) as ulong) * 100 + .(@sizeof(U) as ulong) }
+bool same_in = fn<T: Any, U: Any>(T* a, U* b) { ::size_in<T, U> == ::size_in<U, T> }
 
 @_start
 int main = fn() {
@@ -59,7 +61,7 @@ int main = fn() {
     items(1000, 10); items(50001, 7); items(90000, 1000000); items(40000, 1);
     scans(1000); scans(70000); scans(1500007);
     products(3 as ulong, 4 as ulong, 5 as ulong); products(130 as ulong, 140 as ulong, 150 as ulong); products(1 as ulong, 1500 as ulong, 1500 as ulong);
-    let f := ::adds<float64>; let g := ::adds<int8>; let x := 1.5; let y := 2.25; let c := 100 as int8; let d := 100 as int8; fn f(&x, &y); fn g(&c, &d);
-    let h := ::size_in<int8, pair>; let same_one := h == ::size_in<int8, pair> && h != ::size_in<pair, int8>; io.printf("% % %\n", x, c, same_one);
+    let x := 1.5; let y := 2.25; let c := 100 as int8; let d := 100 as int8; twice(&x, &y); twice(&c, &d);
+    let p := 0 as uint64; io.printf("% % % %\n", x, c, size_in(&c, &p), same_in(&c, &p));
     0
 }

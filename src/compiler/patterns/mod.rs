@@ -14,6 +14,7 @@ use crate::{
 pub mod assign;
 pub mod constexpr;
 pub mod concept;
+pub mod concept_fn;
 pub mod conditional;
 pub mod constant;
 pub mod binding;
@@ -30,7 +31,6 @@ pub mod extend;
 pub mod r#extern;
 pub mod lambda;
 pub mod export;
-pub mod generic;
 pub mod set_symbol;
 pub mod switch;
 pub mod types;

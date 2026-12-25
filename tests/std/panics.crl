@@ -1,6 +1,7 @@
 -- `panic!`, `nopanic!` and `volatile!`
 const io := @import("stdio");
 ..@import("strings");
+..@import("mem");
 using pair = |int, |uint8, int64|, c_strz|;
 using point = |int, int|;
 
@@ -30,8 +31,8 @@ extend point {
     int first = fn(self) { if self->0.* == 0 { panic!("no first"); } self->0.* }
     int safe = fn(self) nopanic! { self.*.first() + 1 }
 }
-T pick = fn<T>(T* v, int i) { if i > 2 { panic!("out"); } v[i] }
-T pick_safe = fn<T>(T* v, int i) nopanic! { pick(v, i) }
+T pick = fn<T: Any>(T* v, int i) { if i > 2 { panic!("out"); } v[i] }
+T pick_safe = fn<T: Any>(T* v, int i) nopanic! { pick(v, i) }
 namespace inside { int f = fn(int v) { check(v) } int g = fn(int v) nopanic! { f(v) + 1 } }
 int call_it = fn(fn_ref f) nopanic! { fn f(); 7 }
 

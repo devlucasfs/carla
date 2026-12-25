@@ -6,7 +6,7 @@ use crate::{
             self, Declaration, Declare, Expression, Extension, Function, Namespace, Nop, STMTDefer,
             STMTReturn, STMTReturnTuple, STMTReturnVoid, Unfoldable,
         }, patterns::{
-            assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
+            assign::{Assign, Target}, binding::Binding, concept_fn, conditional::Conditional, expressions::{
                 self, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
             }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
@@ -258,6 +258,16 @@ impl<'a> MorganaExpr<'a> {
 
     fn step(&mut self, s: &Step) -> Result<(), String> {
         let (val, ty) = match &s.op {
+            StepOp::Call(name, args) if concept_fn::is_copy(name) => {
+                let mut parts = vec![];
+                for a in args {
+                    parts.push(self.value(a)?.0);
+                }
+                let copy = concept_fn::ir_copy(&fresh_name("k"), &parts[0], &parts[1], &parts[2]);
+                self.out.push_str(&copy);
+                (parts.swap_remove(0), s.ty.clone())
+            }
+
             StepOp::Call(name, args) => {
                 let mut parts = vec![];
 
@@ -287,14 +297,17 @@ impl<'a> MorganaExpr<'a> {
             }
 
             StepOp::CallIndirect(callee, args) => {
-                let (target, _) = self.value(callee)?;
+                let (target, kind) = self.value(callee)?;
+                // through the table of a concept (see `concept_fn`): the arguments have to go exactly as
+                // the method wants them
+                let exact = kind.to_string() == "generic_ptr";
 
                 let mut parts = vec![];
 
                 for a in args {
                     let (v, ty) = self.value(a)?;
                     // nothing else says that the bits are a float, or that the integer is so wide
-                    let named = matches!(
+                    let named = exact || matches!(
                         ty.to_morgana(),
                         MorganaType::Float(_) | MorganaType::Integer(65..) | MorganaType::UInteger(65..)
                     );
@@ -566,6 +579,20 @@ impl<'a> MorganaExpr<'a> {
                 let t = self.fresh();
                 self.line(morgana::ir_binary(&t, name, is_signed(&irty), &lhs, &rhs));
 
+                (t, s.ty.clone())
+            }
+
+            StepOp::Room(key) => {
+                let ty = match key {
+                    Some(key) => concept_fn::room_type(key),
+                    None => {
+                        let mut ty = s.ty.clone();
+                        ty.levels -= 1;
+                        ty.to_morgana().to_string()
+                    }
+                };
+                let (slot, t) = (fresh_name("room"), self.fresh());
+                self.line(format!("{slot} = alloc {ty}\n{t} = ptr_to {slot}"));
                 (t, s.ty.clone())
             }
 
@@ -866,6 +893,7 @@ impl Codegen {
                         Some(want) => expressions::adapt_float(expr, want),
                         None => expr.clone(),
                     };
+                    let expr = concept_fn::owned_value(&expr, morg.syms);
                     let (result, ty) = morg.to_morgana(&expr);
 
                     // Solta o empréstimo de `sym` antes de mexer nele abaixo.
@@ -938,6 +966,16 @@ impl Codegen {
                         Some(want) => expressions::adapt_float(&expr, want),
                         None => expr,
                     };
+                    let expr = match is_eof && self.value_to.is_some() {
+                        true => concept_fn::owned_value(&expr, sym),
+                        false => expr,
+                    };
+                    let direct = ret
+                        .as_ref()
+                        .filter(|_| is_eof && self.value_to.is_none())
+                        .and_then(|ret| Self::directly(ret, &expr));
+                    let is_direct = direct.is_some();
+                    let expr = direct.unwrap_or(expr);
 
                     let mut morg =
                         MorganaExpr::new(MorganaContext::Declaration, sym);
@@ -960,6 +998,7 @@ impl Codegen {
 
                         // a `void` one goes on to the end of the block, which runs the defers
                         if ret_t.to_morgana() != Void {
+                            let result = self.returned(&ret_t, result, is_direct);
                             self.leave(sym);
                             morgana::ret(self, &result);
                         }
@@ -1027,6 +1066,11 @@ impl Codegen {
                             &decl.identifier,
                             &tty.to_morgana(),
                         ));
+                        if tty.is_opaque() {
+                            let room = Compiled::from_expr(concept_fn::room(tty, sym));
+                            let (at, _) = self.eval(sym, &room);
+                            self.emit(morgana::ir_store(&decl.identifier, &at));
+                        }
                     }
                 }
 
@@ -1064,6 +1108,7 @@ impl Codegen {
 
                         // a `void` one goes on to the end of the block, which runs the defers
                         if ret_t.to_morgana() != Void {
+                            let result = self.returned(&ret_t, result, false);
                             self.leave(sym);
                             morgana::ret(self, &result);
                         }
@@ -1120,6 +1165,9 @@ impl Codegen {
                         Some(want) => expressions::adapt_float(&expr, want),
                         None => expr,
                     };
+                    let direct = ret.as_ref().and_then(|ret| Self::directly(ret, &expr));
+                    let is_direct = direct.is_some();
+                    let expr = direct.unwrap_or(expr);
                     let mut morg =
                         MorganaExpr::new(MorganaContext::Declaration, sym);
 
@@ -1139,6 +1187,7 @@ impl Codegen {
                     }
 
                     if ret_t.to_morgana() != Void {
+                        let result = self.returned(&ret_t, result, is_direct);
                         self.leave(sym);
                         morgana::ret(self, &result);
                     } else {
@@ -1386,6 +1435,9 @@ impl Codegen {
     /// Returns zero, whatever the type of the function is.
     fn nothing(&self) -> String {
         let Some(ret) = &self.ret else { return String::new() };
+        if ret.is_opaque() {
+            return concept_fn::ir_nothing(&fresh_name("z"), ret);
+        }
         let ty = ret.to_morgana();
         match ty {
             Void => format!("{}\n", morgana::ir_jmp(&self.end)),
@@ -1428,6 +1480,32 @@ impl Codegen {
         self.leave(sym);
         let end = self.end.clone();
         self.emit(morgana::ir_jmp(&end));
+    }
+
+    /// The value that a function returns, when it's a `T` of a concept and a call: it writes the `T` where who
+    /// called this function said.
+    fn directly(ty: &CarlaType, value: &Compiled) -> Option<Compiled> {
+        let to = Expr::Var(concept_fn::OUT.into(), CarlaType::from_basic("generic_ptr"));
+        concept_fn::into_place(value, to, true).filter(|_| ty.is_opaque())
+    }
+
+    /// What the function returns: a `T` of a concept goes where who called it said, if it isn't there yet.
+    fn returned(&mut self, ty: &CarlaType, value: String, direct: bool) -> String {
+        if !ty.is_opaque() || direct {
+            return value;
+        }
+        let (to, from) = (fresh_name("o"), fresh_name("t"));
+        self.emit(format!("{to} = load {}\n{from} = alloc ptr\nstore {from} {value}", concept_fn::OUT));
+        let at = fresh_name("t");
+        self.emit(format!("{at} = load {from}"));
+        self.copy_opaque(ty, &to, &at);
+        to
+    }
+
+    fn copy_opaque(&mut self, ty: &CarlaType, to: &str, value: &str) {
+        let (id, size) = (fresh_name("k"), fresh_name("t"));
+        self.emit(format!("{size} = load {}", concept_fn::size_variable(ty)));
+        self.append(concept_fn::ir_copy(&id, to, value, &size));
     }
 
     fn alloc_dest(&mut self, name: &str, ty: &CarlaType) {
@@ -1570,7 +1648,8 @@ impl Codegen {
     }
 
     fn bind(&mut self, sym: &mut Symbols, b: &Binding) {
-        let (value, _) = self.eval(sym, &b.value);
+        let value = concept_fn::owned_value(&b.value, sym);
+        let (value, _) = self.eval(sym, &value);
 
         if b.names.len() == 1 {
             if let Some(name) = &b.names[0] {
@@ -1715,6 +1794,12 @@ impl Codegen {
         dest: Option<String>,
     ) {
         let (subj, subj_ty) = self.eval(sym, &s.expr);
+        if subj_ty.is_opaque() {
+            CompilerOutputs::fatal(format!(
+                "a `switch` can't compare a `{}`: only the methods of its concepts are known",
+                subj_ty.to_string()
+            ));
+        }
         let subj_name = self.as_name(&subj, &subj_ty);
         let end = fresh_name("L");
         let default_label = fresh_name("L");
@@ -2036,11 +2121,30 @@ impl Codegen {
     }
 
     fn assign(&mut self, sym: &mut Symbols, a: &Assign) {
+        // the method of a concept writes the `T` in its place
+        let place = match &a.target {
+            _ if !a.ty.is_opaque() => None,
+            Target::Var(name) => {
+                let place = Expr::Var(name.clone(), a.ty.clone());
+                Some(Expr::Cast(Box::new(place), a.ty.pointer_to()))
+            }
+            Target::Deref(ptr) => Some(ptr.expr().clone()),
+            _ => None,
+        };
+        if let Some(call) = place.and_then(|to| concept_fn::into_place(&a.value, to, false)) {
+            self.eval(sym, &call);
+            return;
+        }
+
         match &a.target {
             Target::Var(name) => {
                 let (value, _) = self.eval(sym, &a.value);
 
-                if let Some((reg, slice)) = self.registers.get(name).cloned() {
+                if a.ty.is_opaque() {
+                    let to = fresh_name("a");
+                    self.emit(format!("{to} = load {name}"));
+                    self.copy_opaque(&a.ty, &to, &value);
+                } else if let Some((reg, slice)) = self.registers.get(name).cloned() {
                     match slice {
                         Some(slice) => {
                             require(reg.check_modify());
@@ -2064,6 +2168,10 @@ impl Codegen {
             Target::Deref(ptr) => {
                 let (addr, _) = self.eval(sym, ptr);
                 let (value, _) = self.eval(sym, &a.value);
+                if a.ty.is_opaque() {
+                    self.copy_opaque(&a.ty, &addr, &value);
+                    return;
+                }
 
                 self.emit(morgana::ir_store_deref(
                     &a.ty.to_morgana(),

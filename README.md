@@ -3,7 +3,7 @@
 
 # Carla
 
-**Carla** is a multi-paradigm systems programming language. It gives you direct control over memory, system calls and data layout, with an explicit syntax and a small set of abstractions: tuples, extensions, generics with concepts, and compile-time type reflection. It has its own backend: there is no LLVM to install, no libc to link and no runtime to start. The same language goes from a PC with threads to an Arduino with 2 KiB of RAM.
+**Carla** is a multi-paradigm systems programming language. It gives you direct control over memory, system calls and data layout, with an explicit syntax and a small set of abstractions: tuples, extensions, concepts, and compile-time type reflection. It has its own backend: there is no LLVM to install, no libc to link and no runtime to start. The same language goes from a PC with threads to an Arduino with 2 KiB of RAM.
 
 ```carla
 ..@import("json");
@@ -35,7 +35,7 @@ io.println(text);
 
 - **A standard library for real programs:** texts, regular expressions, mathematics, containers, files, allocators and [threads](#threads-and-atomics), on Linux, Windows, macOS and Android, without the C library.
 - **Hardware:** [one HAL](#the-same-program-on-three-boards) for the Arduino Uno, the ESP32 and the STM32F103, and drivers that work with any other.
-- **Generic functions,** and concepts for values of every size, with more than one parameter of the same type.
+- **[Concepts](#concepts)** for values of every size, which name a type once (`fn<T: Shape>(T a, T* b)`), are combined with `+`, and are implemented with `extend Shape for Square`.
 - **`atomic!`** with memory orders, **`volatile!`**, **`panic!`** and **`nopanic!`**.
 
 ## Getting started
@@ -133,32 +133,53 @@ Point {
 42
 ```
 
-### Generics and concepts
+### Concepts
 
-A generic function has a version for each type that calls it. A concept says what that type must be able to do, and is checked where the function is called: the error is about your type, not about the inside of the function.
+A concept says what a type must be able to do. A function gives a name to a type and says its concepts once, and they hold in all of it. `+` asks for more than one.
 
 ```carla
 concept Shape = T where (int) T.area();
+concept Named = T where (c_strz) T.name();
+concept Order = T where (int) T.compare(T);
 
 using Square = |int|;
 using Box = |int, int|;
-extend Square { int area = fn(self) { self->0.* * self->0.* } }
-extend Box    { int area = fn(self) { self->0.* * self->1.* } }
+
+extend Shape for Square { int area = fn(self) { self->0.* * self->0.* } }
+extend Shape + Named for Box {
+    int area = fn(self) { self->0.* * self->1.* }
+    c_strz name = fn(self) { "box" }
+}
+extend Order for int { int compare = fn(self, int other) { self.* - other } }
+
 Square square_of = fn(int side) { return side,; }
 Box box_of = fn(int w, h) { return w, h; }
 
-T biggest = fn<T>(T a, b) { if a > b { return a; } b }
-int both = fn<A: Shape, B: Shape>(A a, B b) { a.area() + b.area() }
+T biggest = fn<T: Order>(T a, T* b, T c) {
+    let best := a;
+    if best.compare(b.*) < 0 { best = b.*; }
+    if best.compare(c) < 0 { best = c; }
+    best
+}
+int both = fn<A, B>(A: Shape a, B: Shape b) { a.area() + b.area() }
+c_strz describe = fn<T: Shape + Named>(T* it) { it.*.name() }
 
 -- in main
-io.printf("% %\n", biggest(3, 8), biggest(2.5, 1.5));
-io.printf("%\n", both(square_of(3), box_of(4, 5)));
+let n := 8;
+let box := box_of(4, 5);
+io.printf("%\n", biggest(3, &n, 5));
+io.printf("% %\n", both(square_of(3), box), describe(&box));
 ```
 
 ```text
-8 2.5
-29
+8
+29 box
 ```
+
+- **There is only one function,** whatever the types that call it are. It gets a hidden table with the size of `T` and the address of its methods, which the caller makes. That is why, inside of it, a `T` has the methods of its concepts and no operators.
+- **`extend Shape for Square { }`** checks that all that `Shape` asks for is there, and nothing else. A plain `extend` with the same methods is also enough to be a `Shape`.
+- **`concept Solid = Shape + Named;`** gives a name to a combination, `concept Any = T where _;` asks for nothing, and `concept Send = T;` is a mark: only a type with an `extend Send for Type {}` has it.
+- **The address** `::f<T>` can be taken where `T` is also a parameter; the call through it gets `@vtable(T)` first.
 
 ### Compile time
 

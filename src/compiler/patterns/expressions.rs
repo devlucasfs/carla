@@ -13,6 +13,7 @@ use crate::{
         node::Node::{self, Expression, STMTReturnTuple},
         panic,
         patterns::{
+            concept_fn,
             lambda::Arg,
             namespace,
             reg::{self, Loc, Slice},
@@ -191,6 +192,9 @@ pub enum Expr {
     TempRef(Box<Expr>, CarlaType),
     Pack(Vec<Expr>, CarlaType),
     Uninit(CarlaType),
+    /// The address (of this type) of a new place in the stack. With a name, the size of the place is the
+    /// one of the biggest type that this parameter of a function with concepts has (see `concept_fn`).
+    Room(Option<String>, CarlaType),
 }
 
 impl Expr {
@@ -218,6 +222,7 @@ impl Expr {
             | Expr::RegSliceGet(_, _, t)
             | Expr::TempRef(_, t)
             | Expr::Pack(_, t)
+            | Expr::Room(_, t)
             | Expr::Uninit(t) => t.clone(),
         }
     }
@@ -306,6 +311,7 @@ pub enum StepOp {
     Logical(BinOp, Operand, Vec<Step>, Operand),
     Pack(Vec<Operand>),
     Alloc,
+    Room(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,6 +424,11 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
             let a = lower(x, out);
             emit(out, t, StepOp::Cast(a, x.ty()))
         }
+        // the value of an opaque type is its address
+        Expr::Deref(x, t) if t.is_opaque() => {
+            let a = lower(x, out);
+            emit(out, t, StepOp::Cast(a, x.ty()))
+        }
         Expr::Deref(x, t) => {
             let a = lower(x, out);
             emit(out, t, StepOp::Deref(a))
@@ -433,6 +444,7 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
         Expr::Reg(r, t) => emit(out, t, StepOp::RegRead(r.clone())),
         Expr::RegSliceGet(r, s, t) => emit(out, t, StepOp::RegSliceRead(r.clone(), *s)),
         Expr::RegSlice(..) => unreachable!("a bare reg slice is rejected by the parser"),
+        Expr::Room(key, t) => emit(out, t, StepOp::Room(key.clone())),
         Expr::Uninit(t) => emit(out, t, StepOp::Alloc),
         literal => Operand::Const(literal.clone()),
     }
@@ -728,6 +740,13 @@ fn check_fits(v: i128, ty: &CarlaType) -> Result<(), String> {
 }
 
 fn unsupported(op: impl std::fmt::Debug, tys: &[&CarlaType]) -> String {
+    if let Some(t) = tys.iter().find(|t| t.is_opaque()) {
+        return format!(
+            "operator {op:?} doesn't apply to `{0}`: inside of the function only the methods of its concepts \
+             are known (e.g. `a.compare(b) < 0`, with `{0}: Ordered`)",
+            t.to_string()
+        );
+    }
     let names: Vec<String> = tys.iter().map(|t| format!("`{}`", t.to_string())).collect();
     format!(
         "operator {op:?} doesn't apply to {} (operator overloading isn't supported yet)",
@@ -1312,6 +1331,7 @@ fn points_into_temp(ptr: &Expr) -> bool {
         Expr::TempRef(..) => true,
         Expr::Cast(inner, _) => points_into_temp(inner),
         Expr::Binary(BinOp::Add | BinOp::Sub, base, _, _) => points_into_temp(base),
+        Expr::Call(_, args, _) => matches!(args.first(), Some(Expr::Room(..))),
         _ => false,
     }
 }
@@ -1343,6 +1363,10 @@ fn elem_size(t: &CarlaType) -> Result<i128, String> {
     Ok(size)
 }
 
+fn is_zero(e: &Expr) -> bool {
+    matches!(e, Expr::Integer(0, _))
+}
+
 fn make_ptr_offset(op: BinOp, ptr: Expr, off: Expr, syms: &Symbols) -> Result<Expr, String> {
     let pty = ptr.ty();
 
@@ -1367,7 +1391,8 @@ fn make_ptr_offset(op: BinOp, ptr: Expr, off: Expr, syms: &Symbols) -> Result<Ex
         ));
     };
     pointee.levels -= 1;
-    let size = elem_size(&pointee)?;
+    // only the table knows the size of an opaque type
+    let size = if pointee.is_opaque() { None } else { Some(elem_size(&pointee)?) };
 
     let word = builtin(syms, DEFAULT_SYSCALL_RET)?;
     let off = if off.is_const() { adapt(off, &word)? } else { off };
@@ -1380,10 +1405,15 @@ fn make_ptr_offset(op: BinOp, ptr: Expr, off: Expr, syms: &Symbols) -> Result<Ex
         ));
     }
 
-    let scaled = if size == 1 {
-        off
-    } else {
-        make_binary(BinOp::Mul, off, Expr::Integer(size, off_ty), syms)?
+    let scaled = match size {
+        Some(1) => off,
+        Some(size) => make_binary(BinOp::Mul, off, Expr::Integer(size, off_ty), syms)?,
+        None if is_zero(&off) => off,
+        None if matches!(off, Expr::Integer(1, _)) => make_cast(concept_fn::size_of(&pointee, syms)?, off_ty, syms)?,
+        None => {
+            let size = make_cast(concept_fn::size_of(&pointee, syms)?, off_ty, syms)?;
+            make_binary(BinOp::Mul, off, size, syms)?
+        }
     };
 
     Ok(Expr::Binary(op, Box::new(ptr), Box::new(scaled), pty))
@@ -1442,6 +1472,12 @@ pub fn layout(t: &CarlaType) -> Result<(i128, i128), String> {
         match &base.symbol {
             BType(m) => layout_morgana(m)?,
             TypeAlias(alias) => layout(alias.as_ref())?,
+            Symbol::Opaque => {
+                return Err(format!(
+                    "the size of `{}` is only known by who calls the function",
+                    t.to_string()
+                ))
+            }
             _ => return Err(format!("`{}` isn't a type", t.to_string())),
         }
     } else {
@@ -1636,6 +1672,12 @@ fn make_field_ptr(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String
     make_cast(address, field_ptr, syms)
 }
 
+/// `&value` of an opaque type: its value already is its address.
+fn opaque_address(value: Expr) -> Expr {
+    let ty = value.ty().pointer_to();
+    Expr::Cast(Box::new(value), ty)
+}
+
 /// Builds the `self` argument of an extended call: always a POINTER to the receiver.
 ///
 /// * a variable          -> `&variable`
@@ -1644,6 +1686,7 @@ fn make_field_ptr(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String
 ///   in a temporary slot and `self` is the address of that slot, never the value itself.
 fn self_ref(receiver: Expr, by_temp: bool) -> Result<Expr, String> {
     match receiver {
+        Expr::Var(_, ref ty) if ty.is_opaque() => Ok(opaque_address(receiver)),
         Expr::Var(name, ty) => Ok(Expr::Pointer(name, ty.pointer_to())),
         // `p.*.f()` / `p[i].f()`: `&(*p)` is just `p`. Nothing is copied, so `f` works on the
         // real object (a `let x := p.*` would work on a copy of it).
@@ -1653,6 +1696,9 @@ fn self_ref(receiver: Expr, by_temp: bool) -> Result<Expr, String> {
             let ty = other.ty();
             if is_void(&ty) {
                 return Err("can't use a `void` value as `self`".into());
+            }
+            if ty.is_opaque() {
+                return Ok(opaque_address(other));
             }
             // `self` is a pointer to the temporary, never the value itself
             Ok(Expr::TempRef(Box::new(other), ty.pointer_to()))
@@ -1670,7 +1716,7 @@ pub fn can_make_ptr(sym: &Symbol) -> bool {
     matches!(sym, Variable(_, _, _) | ExternFunction(_, _))
 }
 
-fn builtin(syms: &Symbols, id: &str) -> Result<CarlaType, String> {
+pub fn builtin(syms: &Symbols, id: &str) -> Result<CarlaType, String> {
     CarlaType::named(id, syms).ok_or_else(|| format!("type '{id}' isn't registered in Symbols"))
 }
 
@@ -1790,7 +1836,7 @@ fn overload_cost(ov: &Overload, args: &[Expr]) -> Option<u32> {
     Some(total)
 }
 
-/// Is there a function without type parameters that takes these arguments?
+/// Is there a function without concepts that takes these arguments?
 pub fn accepts(syms: &Symbols, name: &str, args: &[Expr]) -> bool {
     syms.overloads_of(name).iter().any(|o| overload_cost(o, args).is_some())
 }
@@ -1824,6 +1870,18 @@ fn check_floats(label: &str, params: &[CarlaType], args: Vec<Expr>) -> Result<Ve
         .collect()
 }
 
+/// Only a function with concepts knows what to do with the value of an opaque type.
+fn no_opaque(label: &str, args: &[Expr]) -> Result<(), String> {
+    match args.iter().map(Expr::ty).find(CarlaType::is_opaque) {
+        None => Ok(()),
+        Some(ty) => Err(format!(
+            "`{label}` can't receive a `{0}`: only a function with a concept can (`fn<{0}: Concept>`), or one \
+             that takes its address (`&value`)",
+            ty.to_string()
+        )),
+    }
+}
+
 /// Picks the function that a call to `base` really invokes.
 /// `label` is how the user wrote the name (it is only used in error messages).
 /// Returns the symbol to call, its return type and the arguments (integer literals adapted
@@ -1835,6 +1893,7 @@ fn pick_overload(
     ret: CarlaType,
     args: Vec<Expr>,
 ) -> Result<(String, CarlaType, Vec<Expr>), String> {
+    no_opaque(label, &args)?;
     let all = syms.overloads_of(base);
 
     match all.len() {
@@ -2349,8 +2408,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err("leftover tokens inside `sizeof(...)`".into());
         }
 
-        let (size, _) = layout(&ty)?;
-        int_literal(size, self.syms)
+        size_value(&ty, self.syms)
     }
 
     fn next_token(&mut self) -> Option<&'c Token> {
@@ -2607,6 +2665,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
 
         match self.postfix(head)? {
+            Expr::Var(name, ty) if ty.is_opaque() => Ok(opaque_address(Expr::Var(name, ty))),
             Expr::Var(name, ty) => Ok(Expr::Pointer(name, ty.pointer_to())),
             Expr::Deref(ptr, _) if !points_into_temp(&ptr) => Ok(*ptr),
             Expr::RegSlice(..) => Err(BARE_SLICE.into()),
@@ -2628,6 +2687,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let ty = value.ty();
                 if is_void(&ty) {
                     return Err("can't take the address of a `void` value".into());
+                }
+                if ty.is_opaque() {
+                    return Ok(opaque_address(value));
                 }
                 Ok(Expr::TempRef(Box::new(value), ty.pointer_to()))
             }
@@ -2651,7 +2713,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
 
         let (name, label) = self.resolve_name(id)?;
-        if let Some(found) = crate::compiler::patterns::generic::address(&name, &label, self.it, self.syms) {
+        if let Some(found) = concept_fn::address(&name, &label, self.it, self.syms) {
             let (symbol, ret) = found?;
             check_fn_ref_target(&label, &ret)?;
             return Ok(Expr::Pointer(symbol, builtin(self.syms, DEFAULT_FN_REF)?));
@@ -2699,9 +2761,10 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn fn_ref_to(&self, label: &str, name: &str) -> Result<Expr, String> {
-        if self.syms.generics_of(name).is_some() && self.syms.overloads_of(name).is_empty() {
+        if !self.syms.concept_fns_of(name).is_empty() && self.syms.overloads_of(name).is_empty() {
             return Err(format!(
-                "can't take `::{label}`: it has type parameters, so it is many functions (e.g. `::{label}<int>` is one)"
+                "can't take `::{label}`: it has type parameters, so it also needs a table (`::{label}<T>`, where \
+                 `T` is one, and `@vtable(T)`)"
             ));
         }
         let overloads = self.syms.overloads_of(name);
@@ -2766,6 +2829,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
 
         let args = self.arguments(&format!("fn {id}"))?;
+        no_opaque(&format!("fn {id}"), &args)?;
         let ret = builtin(self.syms, DEFAULT_VOID)?;
         Ok(Expr::CallIndirect(Box::new(callee), args, ret))
     }
@@ -2925,6 +2989,12 @@ impl<'a, 'c> Parser<'a, 'c> {
         member: &str,
         by_temp: bool,
     ) -> Result<Expr, String> {
+        if owner.is_opaque() {
+            let this = receiver.map(|r| self_ref(r, by_temp)).transpose()?;
+            let args = self.arguments(member)?;
+            return concept_fn::method_call(owner, this, member, args, self.syms);
+        }
+
         let mut full = abi::extension_symbol(owner, member);
 
         let mut generic = None;
@@ -2984,7 +3054,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn call(&mut self, name: &str, label: &str, ret: CarlaType) -> Result<Expr, String> {
         let args = self.arguments(label)?;
-        if let Some(call) = crate::compiler::patterns::generic::call(name, label, &args, self.syms) {
+        if let Some(call) = concept_fn::call(name, label, &args, self.syms) {
             return call;
         }
         let (name, ret, args) = pick_overload(self.syms, name, label, ret, args)?;
@@ -3093,6 +3163,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let n = u64::try_from(*n).map_err(|_| format!("invalid syscall number: {n}"))?;
 
         let args = self.arguments(&format!("syscall {n:#x}"))?;
+        no_opaque("syscall!", &args)?;
         let ret = builtin(self.syms, DEFAULT_SYSCALL_RET)?;
         Ok(Expr::Syscall(n, args, ret))
     }
@@ -3508,6 +3579,19 @@ pub fn split_args(body: &[Context]) -> Result<Vec<&[Context]>, String> {
 /// (size, alignment) in bytes, the same rule `sizeof` uses.
 pub fn type_layout(t: &CarlaType) -> Result<(i128, i128), String> {
     layout(t)
+}
+
+/// The size of `ty` as an `int`: a literal, except for the `T` of a function with concepts.
+pub fn size_value(ty: &CarlaType, syms: &Symbols) -> Result<Expr, String> {
+    if ty.is_opaque() {
+        return make_cast(concept_fn::size_of(ty, syms)?, builtin(syms, DEFAULT_INT)?, syms);
+    }
+    int_literal(layout(ty)?.0, syms)
+}
+
+/// `ptr[index]`.
+pub fn index_value(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String> {
+    make_index(ptr, int_literal(index, syms)?, syms)
 }
 
 /// An `int` literal.

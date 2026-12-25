@@ -15,6 +15,7 @@ They run on a board and write to its serial at 115200 baud. No wires are needed.
 | `atomics.crl` | any of the three | every `atomic!`, in 32 bits |
 | `atomics_hardware.crl` | Arduino Uno | `atomic!` against an interrupt, and in registers that the hardware changes: where it holds and where it does not |
 | `atomics_uno.crl` | Arduino Uno | a bit of a port changed with one instruction |
+| `concepts.crl` | any of the three | functions with concepts, with values of 1 to 8 bytes, a float and a tuple |
 | `panics.crl` | any of the three | `volatile!`, `nopanic!`, and a `panic!` that says so in the serial |
 | `i2c_speed.crl` | Uno, ESP32 | how long an address takes at 100 and 400 kHz |
 

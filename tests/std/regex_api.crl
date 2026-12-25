@@ -1,0 +1,61 @@
+-- What a program does with `regex`. The patterns themselves are compared with Python in `regexes.py`.
+const io := @import("stdio");
+..@import("regex");
+
+void wrong = fn(string pattern) {
+    let re := regex.init(pattern);
+    io.printf("% ok % error % finds %\n", pattern, re.ok(), re.error(), re.matches("a"));
+    re.deinit();
+}
+void nested = fn(int depth) {
+    let text := text_buf.init(16 as ulong);
+    for let i : 0..depth { text.push("("); }
+    text.push("a");
+    for let i : 0..depth { text.push(")"); }
+    let pattern := text.finish();
+    let re := regex.init(pattern);
+    io.printf("depth % ok % groups %\n", depth, re.ok(), re.groups());
+    re.deinit(); pattern.deinit();
+}
+
+@_start
+int main = fn() {
+    let date := regex.init("(\\d+)-(\\d+)(x)?");
+    io.printf("ok % error % groups %\n", date.ok(), date.error(), date.groups());
+    io.printf("before <%> %\n", date.group(0), date.has_group(0));
+
+    let line := "on 12-2026, or 1-27x";
+    if let found, ok := date.find(line); true { io.printf("% <%> % %\n", ok, found, date.start(), date.end()); }
+    io.printf("<%> <%> <%> %\n", date.group(1), date.group(2), date.group(3), date.has_group(3));
+    io.printf("<%> <%> % %\n", date.group(-1), date.group(4), date.has_group(-1), date.has_group(4));
+    if let found, ok := date.find("nothing"); true { io.printf("% <%>\n", ok, found); }
+
+    let found := ""::view();
+    let it := date.find_all(line);
+    while it.next(&found) { io.printf("<%> % %\n", found, date.start(), date.has_group(3)); }
+    io.printf("again %\n", it.next(&found));
+    io.printf("whole % % count %\n", date.matches_all("1-2"), date.matches_all("1-2 "), date.count_of(line));
+
+    let new := date.replaced(line, "$2/$1$3 $$1 $9 $a $");
+    io.printf("%\n", new); new.deinit();
+    new = date.replaced("same", "$1"); io.printf("%\n", new); new.deinit();
+    new = date.replaced("a 1-2 b", ""); io.printf("%\n", new);
+
+    -- the other kinds of text
+    let seven := "7-8"::view();
+    let made := seven.copy();
+    io.printf("% % %\n", date.matches(made), date.matches_all(made), date.count_of(made));
+    io.printf("% %\n", date.matches("7-8" as c_strz), date.matches("7+8" as c_strz));
+    new.deinit(); new = date.replaced(made, made); io.printf("%\n", new); new.deinit();
+    made.deinit(); date.deinit();
+
+    let part := regex.init("abcd" as byte*, 2 as ulong);
+    io.printf("% %\n", part.matches_all("ab"), part.matches_all("abcd")); part.deinit();
+
+    let both := regex.init("(?i)(?m)^[a-c]+$");
+    io.printf("% %\n", both.count_of("ABC\nabx\ncb"), both.matches("x\ny")); both.deinit();
+
+    wrong("a(b"::view()); wrong("a)"::view()); wrong("a{3,2}"::view()); wrong("a{1001}"::view());
+    nested(200); nested(201);
+    0
+}

@@ -4,7 +4,7 @@ use crate::compiler::{
     nesting::Context::{Block, Common},
     node::Node::{self, InternalType},
     patterns::{
-        generic, lambda,
+        concept_fn, lambda,
         types::{self, CarlaType},
     },
     probe::{self, What},
@@ -78,7 +78,7 @@ fn declare_function(
     syms: &mut Symbols,
     name: &str,
     ret: &CarlaType,
-    sig: Signature,
+    (sig, takes_self): (Signature, bool),
     exported: bool,
     at: String,
 ) -> Result<String, String> {
@@ -122,8 +122,8 @@ fn declare_function(
 
         name.to_string()
     } else if existing.is_empty() {
-        // a function with type parameters can have the same name
-        if syms.generics_of(&base).is_none() {
+        // a function with concepts can have the same name
+        if syms.concept_fns_of(&base).is_empty() {
             release(syms, &base)?;
         }
         base.clone()
@@ -144,6 +144,7 @@ fn declare_function(
             symbol: symbol.clone(),
             ret: ret.clone(),
             sig,
+            takes_self,
             at,
         },
     );
@@ -156,8 +157,8 @@ pub fn work(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
-    if token.kind != Keyword(Let) && generic::follows(iterator) {
-        return generic::declare(token, syms, iterator);
+    if token.kind != Keyword(Let) && concept_fn::follows(iterator) {
+        return concept_fn::declare(token, syms, iterator);
     }
 
     let ty = if token.kind == Keyword(Let) {

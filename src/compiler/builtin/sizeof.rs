@@ -8,6 +8,5 @@ use crate::compiler::{
 pub fn run(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
     args.expect(1, "@sizeof(T)")?;
     let ty = args.type_or_value(0, syms)?;
-    let (size, _) = expressions::type_layout(&ty)?;
-    expressions::int_value(size, syms)
+    expressions::size_value(&ty, syms)
 }

@@ -307,7 +307,7 @@ fn parse_header(
 fn read_signature(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
-) -> Result<Signature, String> {
+) -> Result<(Signature, bool), String> {
     let err = "After a fn you need to use a parenthesis context block with arguments";
 
     let Some(Common(_fn)) = iterator.next() else {
@@ -325,13 +325,14 @@ fn read_signature(
     let in_extend = syms.extending().is_some();
     let header = parse_header(ctx.as_slice(), syms, in_extend)?;
 
-    Ok(Signature::new(&header.args, header.dyn_len))
+    Ok((Signature::new(&header.args, header.dyn_len), header.extension))
 }
 
+/// Its parameters, and if it has a `self`.
 pub fn peek_signature(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
-) -> Result<Signature, String> {
+) -> Result<(Signature, bool), String> {
     let backup = iterator.position();
     let signature = read_signature(syms, iterator);
     iterator.def(backup);

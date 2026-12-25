@@ -2,16 +2,22 @@ use crate::compiler::{
     iterator::ContextIterator,
     nesting::Context::{self, Block, Common},
     node::Node,
-    patterns::{generic, types::{self, CarlaType}},
+    patterns::{concept_fn::{self, SELF}, types::{self, CarlaType}},
     scanner::{
+        MathOp::Plus,
         PBB::Paren,
         Token,
-        TokenKind::{And, Comma, Dot, DoubleColon, Identifier, Semi, Sign},
+        TokenKind::{And, Comma, Dot, DoubleColon, Identifier, MathOperator, Semi, Sign, Wild},
     },
     symbols::{ConceptDef, Requirement, Symbols},
 };
 
-/// `concept Stringify = T where (string) T.to_string && (bool) T.equals(T);`
+/// ```text
+/// concept Shown = T where (string) T.to_string() && (bool) T.equals(T);
+/// concept Solid = Shape + Normal;       what the two ask for
+/// concept Any = T where _;              asks for nothing: every type has it
+/// concept Send = T;                     a marker: only who has an `extend Send for Type {}`
+/// ```
 pub fn work(
     _: &Token,
     syms: &mut Symbols,
@@ -36,6 +42,27 @@ pub fn work(
         return Err("Expected type variable name after `=` in concept".into());
     };
 
+    match it.peek() {
+        Some(Common(tk)) if tk.kind == MathOperator(Plus) => {
+            it.next();
+            let mut parts = vec![type_var.clone()];
+            parts.extend(concept_fn::concepts(it)?);
+            end(it)?;
+            let (required, markers) = syms.requirements(&parts)?;
+            syms.define_concept(ConceptDef { name: name.clone(), required, markers })?;
+            return Ok(Node::Nop);
+        }
+        Some(Common(tk)) if tk.kind == Semi => {
+            if syms.get_concept(type_var).is_some() {
+                return Err(format!("`{name}` would be only another name for the concept `{type_var}`"));
+            }
+            it.next();
+            syms.define_concept(ConceptDef { name: name.clone(), required: vec![], markers: vec![name.clone()] })?;
+            return Ok(Node::Nop);
+        }
+        _ => {}
+    }
+
     // Optional `:: x`
     if matches!(it.peek(), Some(Common(tk)) if tk.kind == DoubleColon) {
         it.next();
@@ -50,20 +77,30 @@ pub fn work(
         _ => return Err("Expected `where` in concept definition".into()),
     }
 
-    // `T` is also a type here: `(bool) T.equals(T)`
-    let before = syms.set_type_vars(vec![(type_var.clone(), generic::placeholder(type_var))]);
-    let required_methods = requirements(type_var, syms, it);
-    syms.set_type_vars(before);
+    let required = if matches!(it.peek(), Some(Common(tk)) if tk.kind == Wild) {
+        it.next();
+        end(it)?;
+        vec![]
+    } else {
+        // `T` is also a type here: `(bool) T.equals(T)`
+        let before = syms.set_type_vars(vec![(type_var.clone(), CarlaType::opaque(SELF))]);
+        let required = requirements(type_var, syms, it);
+        syms.set_type_vars(before);
+        required?
+    };
 
-    syms.define_concept(ConceptDef {
-        name: name.clone(),
-        var: type_var.clone(),
-        required_methods: required_methods?,
-    });
+    syms.define_concept(ConceptDef { name: name.clone(), required, markers: vec![] })?;
     Ok(Node::Nop)
 }
 
-/// `(ret) T.name && (ret) T.name(args);`
+fn end(it: &mut ContextIterator<'_>) -> Result<(), String> {
+    match it.next() {
+        Some(Common(tk)) if tk.kind == Semi => Ok(()),
+        _ => Err("Expected `;` after the concept".into()),
+    }
+}
+
+/// `(ret) T.name && (ret) T.name(args);`. Without the parentheses, it's a method without parameters.
 fn requirements(
     type_var: &str,
     syms: &mut Symbols,
@@ -95,9 +132,9 @@ fn requirements(
         let args = match it.peek() {
             Some(Block(Paren, args)) => {
                 it.next();
-                Some(type_list(args, syms)?)
+                type_list(args, syms)?
             }
-            _ => None,
+            _ => vec![],
         };
         required.push(Requirement { name: name.clone(), ret: ret.clone(), args });
 

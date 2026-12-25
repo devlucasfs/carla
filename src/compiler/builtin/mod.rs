@@ -27,6 +27,7 @@
 //! | `@elemtype(T / v)`              | the type an array or a pointer has inside          |
 //! | `@kind(T / v)`                  | `c_strz`: `int`, `tuple`, `array`...               |
 //! | `@zero(T)`                      | a `T` with everything at zero                      |
+//! | `@vtable(T)`                    | the hidden table of the `T` of a function          |
 //! | `@json(v / ptr)`                | `heap_string` with the value as JSON               |
 //! | `@json(text, T)`                | reads JSON, `\|T, bool, c_strz, ulong\|`           |
 //! | `@json(text, ptr)`              | reads JSON into a value, `\|bool, c_strz, ulong\|` |
@@ -76,6 +77,7 @@ mod sizeof;
 mod r#typeof;
 mod typeinfo;
 mod typename;
+mod vtable;
 mod zero;
 
 pub type ValueBuiltin = fn(&Args, &mut Symbols) -> Result<Expr, String>;
@@ -100,6 +102,7 @@ pub fn value(id: &str) -> Option<ValueBuiltin> {
         "@setfield" => access::set,
         "@getfield" => access::get,
         "@kind" => kind::run,
+        "@vtable" => vtable::run,
         "@zero" => zero::run,
         "@json" => json::run,
         "@jsonfree" => json_read::free,

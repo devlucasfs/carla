@@ -614,7 +614,7 @@ fn place<'a>(
                 let frame = frames.last_mut()?;
                 let header = std::mem::take(&mut frame.header);
                 let label = line.iter().take(i).any(|t| matches!(t.text, "case" | "default"));
-                (if header { 1 } else if label { 0 } else { same }, Role::Other)
+                (if header { 1 } else if label || top == "<" { 0 } else { same }, Role::Other)
             }
             "*" if binary => {
                 let spaces = (same, next.map_or(1, |t| t.gap.min(1)));
@@ -806,6 +806,16 @@ mod tests {
         check(
             "switch x{\ncase 1,2 :\"a\"\ndefault:\nf(p->0.*,a[ 1 ],0..3);\n}",
             "switch x {\n    case 1, 2: \"a\"\n    default:\n        f(p->0.*, a[1], 0..3);\n}\n",
+        );
+    }
+
+    #[test]
+    fn concepts() {
+        check(
+            "concept  Any = T where  _;\nconcept Solid=Shape+Named;\nconcept Send=T;\nextend Shape+Named for Box{ int area = fn(self){ 1 } }\n\
+             T f = fn<T:Shape+Named,U : Any>(T a,U* b) { a }\nT g=fn<T>(T:Shape+Any a, T* b,T c) { let p:=::part<T>; T.make(@sizeof(T)) }\n",
+            "concept Any = T where _;\nconcept Solid = Shape + Named;\nconcept Send = T;\nextend Shape + Named for Box { int area = fn(self) { 1 } }\n\
+             T f = fn<T: Shape + Named, U: Any>(T a, U* b) { a }\nT g = fn<T>(T: Shape + Any a, T* b, T c) { let p := ::part<T>; T.make(@sizeof(T)) }\n",
         );
     }
 

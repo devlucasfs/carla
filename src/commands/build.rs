@@ -10,7 +10,7 @@ use colorize::AnsiColor;
 use crate::terminal::parser::{trick, LARCH, LIBC};
 
 use crate::{
-    cbinds::Runa, compiler::{charsert, modules::{self, Files}, patterns::generic, symbols::Symbols}, utils::{
+    cbinds::Runa, compiler::{charsert, modules::{self, Files}, patterns::concept_fn, symbols::Symbols}, utils::{
         compiler_outputs::CompilerOutputs, eva::{Eva, EvaValue}, sys, uuid,
     },
 };
@@ -685,7 +685,7 @@ command_fn!(build(args) {
 
         let nodes = modules::parse(files.clone(), &mut symbols);
 
-        let code = generic::program(nodes, &mut symbols);
+        let code = concept_fn::program(nodes, &mut symbols);
 
         let temp_file = format!("out.{}.morg", uuid::gen_hex(265));
         let morgana_temp = env::temp_dir().join(temp_file);

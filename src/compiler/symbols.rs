@@ -1,6 +1,7 @@
 use std::{
     backtrace::Backtrace,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
+    rc::Rc,
 };
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
         modules::Modules,
         patterns::{
             expressions::Expr,
-            generic::{self, GenericFn, Instance},
+            concept_fn::{self, ConceptFn, Thunk},
             lambda::Arg,
             types::{CarlaType, Variadic},
         },
@@ -62,6 +63,8 @@ impl Scope {
 pub enum Symbol {
     BType(MorganaType),
     TypeAlias(Box<CarlaType>),
+    /// The `T` of a function with concepts, inside of it: a value is the address of its bytes.
+    Opaque,
     Variable(Option<Box<CarlaType>>, bool, bool),
     ExternFunction(Box<CarlaType>, Vec<Arg>),
     UnfoldFunction(Box<CarlaType>, Vec<Arg>),
@@ -104,6 +107,7 @@ pub struct Overload {
     pub symbol: String,
     pub ret: CarlaType,
     pub sig: Signature,
+    pub takes_self: bool,
     pub at: String,
 }
 
@@ -131,30 +135,54 @@ pub struct Symbols {
     /// current namespace, like any other symbol): key -> (scope index, real symbol name).
     aliases: HashMap<String, (usize, String)>,
     concepts: HashMap<String, ConceptDef>,
-    /// The functions with type parameters, by the name of their symbol.
-    generics: HashMap<String, Vec<GenericFn>>,
+    /// The marker concepts that a type has, by `extend Concept for Type`.
+    marked: HashSet<(String, String)>,
+    /// The functions with concepts, and the one that is being compiled.
+    concept_fns: Vec<Rc<ConceptFn>>,
+    concept_fn: Option<Rc<ConceptFn>>,
     type_vars: Vec<(String, CarlaType)>,
-    instantiated: HashSet<String>,
-    instances: VecDeque<Instance>,
+    thunks: Vec<Thunk>,
+    /// The biggest type that each `T` is, and which `T` is given to which.
+    rooms: HashMap<String, i128>,
+    room_flows: HashSet<(String, String)>,
+    /// The methods with `self` that are in some table, and the ones that are called without it.
+    with_self: Vec<(Requirement, String)>,
+    statics: Vec<Requirement>,
     /// The declarations, for Morgana, of the functions that can be called above where they are.
     pub forwards: Vec<String>,
     pub modules: Modules,
 }
 
-/// `(ret) T.name` or `(ret) T.name(args)`
+/// `(ret) T.name` or `(ret) T.name(args)`. In the types, `T` is `concept_fn::SELF`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirement {
     pub name: String,
     pub ret: CarlaType,
-    pub args: Option<Vec<CarlaType>>,
+    pub args: Vec<CarlaType>,
+}
+
+impl Requirement {
+    /// How it is written, when the type is `ty`.
+    pub fn describe(&self, ty: &CarlaType) -> String {
+        let me = [(concept_fn::SELF.to_string(), ty.clone())];
+        let name = |t: &CarlaType| concept_fn::substitute(t, &me).to_string();
+        let args: Vec<_> = self.args.iter().map(name).collect();
+        format!("`({}) .{}({})`", name(&self.ret), self.name, args.join(", "))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConceptDef {
     pub name: String,
-    /// The `T` of the definition, which can also be in the types of the methods.
-    pub var: String,
-    pub required_methods: Vec<Requirement>,
+    pub required: Vec<Requirement>,
+    /// The concepts without methods in it: a type only has one by `extend Concept for Type`.
+    pub markers: Vec<String>,
+}
+
+/// The method of a type that does what a concept asks for.
+pub struct Method {
+    pub symbol: String,
+    pub takes_self: bool,
 }
 
 impl Symbols {
@@ -177,45 +205,120 @@ impl Symbols {
         self.extending.clone()
     }
 
-    pub fn define_concept(&mut self, def: ConceptDef) {
+    pub fn define_concept(&mut self, def: ConceptDef) -> Result<(), String> {
+        // the functions that already use it have the methods of the first one in their tables
+        if self.concepts.get(&def.name).is_some_and(|old| *old != def) {
+            return Err(format!("there is already another concept called `{}`", def.name));
+        }
         self.concepts.insert(def.name.clone(), def);
-    }
-
-    /// The function `f`, which has type parameters. More than one can have the same name.
-    pub fn define_generic(&mut self, f: GenericFn) -> Result<(), String> {
-        let all = self.generics.entry(f.base.clone()).or_default();
-        // a statement can be parsed more than once
-        all.retain(|old| !old.same_place(&f));
-        all.push(f);
         Ok(())
     }
 
-    pub fn generics_of(&self, name: &str) -> Option<Vec<GenericFn>> {
-        self.generics.get(&self.canonical(name)).filter(|all| !all.is_empty()).cloned()
-    }
-
-    /// A version of a generic function that has to be compiled, once.
-    pub fn add_instance(&mut self, name: &str, new: Instance, limit: usize) -> Result<(), String> {
-        if !self.instantiated.insert(name.to_string()) {
-            return Ok(());
+    /// More than one function with concepts can have the same name, with other parameters.
+    pub fn define_concept_fn(&mut self, f: ConceptFn) -> Result<(), String> {
+        let old = self.concept_fns.iter().position(|old| old.symbol == f.symbol);
+        if old.is_some_and(|i| !self.concept_fns[i].same_place(&f)) {
+            return Err("is already defined with the same parameters".into());
         }
-        if self.instantiated.len() > limit {
-            return Err(format!("`{name}`: too many versions of generic functions ({limit})"));
+        self.push_global(&f.symbol, Symbol::Variable(Some(Box::new(f.ret.clone())), true, true));
+        match old {
+            // a statement can be parsed more than once
+            Some(i) => self.concept_fns[i] = Rc::new(f),
+            None => self.concept_fns.push(Rc::new(f)),
         }
-        // whatever the scope of the call is, the others find it too
-        if let Some(global) = self.stack.first_mut() {
-            let ret = Some(Box::new(new.ret().clone()));
-            global.push(name.to_string(), Symbol::Variable(ret, true, true));
-        }
-        self.instances.push_back(new);
         Ok(())
     }
 
-    pub fn next_instance(&mut self) -> Option<Instance> {
-        self.instances.pop_front()
+    pub fn concept_fns_of(&self, name: &str) -> Vec<Rc<ConceptFn>> {
+        let name = self.canonical(name);
+        self.concept_fns.iter().filter(|f| f.base == name).cloned().collect()
     }
 
-    /// What `T` is in the generic function that is being compiled.
+    pub fn all_concept_fns(&self) -> Vec<Rc<ConceptFn>> {
+        self.concept_fns.clone()
+    }
+
+    /// The one that is being compiled.
+    pub fn concept_fn(&self) -> Option<&Rc<ConceptFn>> {
+        self.concept_fn.as_ref()
+    }
+
+    pub fn set_concept_fn(&mut self, f: Option<Rc<ConceptFn>>) {
+        self.concept_fn = f;
+    }
+
+    /// Declares `name` where all the scopes see it.
+    pub fn push_global(&mut self, name: &str, symbol: Symbol) {
+        if let Some(global) = self.stack.first_mut().filter(|s| !s.has(name)) {
+            global.push(name.to_string(), symbol);
+        }
+    }
+
+    pub fn add_thunk(&mut self, thunk: Thunk, ret: CarlaType) {
+        if !self.thunks.iter().any(|t| t.symbol == thunk.symbol) {
+            self.push_global(&thunk.symbol, Symbol::Variable(Some(Box::new(ret)), true, true));
+            self.thunks.push(thunk);
+        }
+    }
+
+    pub fn take_thunks(&mut self) -> Vec<Thunk> {
+        std::mem::take(&mut self.thunks)
+    }
+
+    /// The parameter `key` receives a type of `size` bytes.
+    pub fn room_for(&mut self, key: String, size: i128) {
+        let most = self.rooms.entry(key).or_default();
+        *most = size.max(*most);
+    }
+
+    /// The parameter `to` receives whatever `from` is.
+    pub fn room_flows(&mut self, from: String, to: String) {
+        self.room_flows.insert((from, to));
+    }
+
+    /// The biggest size of each parameter.
+    pub fn rooms(&self) -> HashMap<String, i128> {
+        let mut sizes = self.rooms.clone();
+        loop {
+            let mut changed = false;
+            for (from, to) in &self.room_flows {
+                let size = sizes.get(from).copied().unwrap_or(0);
+                if size > sizes.get(to).copied().unwrap_or(0) {
+                    sizes.insert(to.clone(), size);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return sizes;
+            }
+        }
+    }
+
+    pub fn note_method(&mut self, need: &Requirement, ty: &CarlaType, takes_self: bool) {
+        let new = (need.clone(), ty.to_string());
+        if takes_self && !self.with_self.contains(&new) {
+            self.with_self.push(new);
+        }
+    }
+
+    pub fn note_static(&mut self, need: &Requirement) {
+        if !self.statics.contains(need) {
+            self.statics.push(need.clone());
+        }
+    }
+
+    /// `T.name()` has no `self` to give to a method that wants one.
+    pub fn check_statics(&self) -> Result<(), String> {
+        match self.with_self.iter().find(|(need, _)| self.statics.contains(need)) {
+            None => Ok(()),
+            Some((need, ty)) => Err(format!(
+                "a function calls `T.{0}(...)` without a value, but the `.{0}` of `{ty}` has a `self`",
+                need.name
+            )),
+        }
+    }
+
+    /// What `T` is in the function that is being compiled.
     pub fn type_var(&self, name: &str) -> Option<&CarlaType> {
         self.type_vars.iter().find(|(v, _)| v == name).map(|(_, ty)| ty)
     }
@@ -229,48 +332,92 @@ impl Symbols {
         self.concepts.get(name)
     }
 
-    pub fn check_concept(&self, name: &str, ty: &CarlaType) -> Result<(), String> {
-        let def = self.concepts.get(name).ok_or_else(|| format!("Unknown concept `{name}`"))?;
-        let me = [(def.var.clone(), ty.clone())];
-
-        for need in &def.required_methods {
-            let method = &need.name;
-            let full = abi::extension_symbol(ty, method);
-            let found: Vec<(CarlaType, Option<Signature>)> = match self.overloads_of(&full) {
-                all if !all.is_empty() => all.into_iter().map(|o| (o.ret, Some(o.sig))).collect(),
-                _ => match self.lookup(&full) {
-                    Some(Symbol::Variable(Some(ret), _, true)) => vec![(*ret.clone(), None)],
-                    Some(Symbol::ExternFunction(ret, args) | Symbol::UnfoldFunction(ret, args)) => {
-                        vec![(*ret.clone(), Some(Signature::new(args, false)))]
-                    }
-                    _ => vec![],
-                },
-            };
-
-            let fail = |why: String| {
-                Err(format!("Type `{}` does not satisfy concept `{name}`: {why}", ty.to_string()))
-            };
-            if found.is_empty() {
-                return fail(format!("missing extended method `.{method}`"));
+    /// What the concepts `names` ask for together, each thing once, and the markers in them.
+    pub fn requirements(&self, names: &[String]) -> Result<(Vec<Requirement>, Vec<String>), String> {
+        let mut all: (Vec<Requirement>, Vec<String>) = Default::default();
+        for name in names {
+            let def = self.concepts.get(name).ok_or_else(|| format!("Unknown concept `{name}`"))?;
+            for need in &def.required {
+                if !all.0.contains(need) {
+                    all.0.push(need.clone());
+                }
             }
-
-            let ret = generic::substitute(&need.ret, &me).to_string();
-            let args: Option<Vec<_>> = need.args.as_ref().map(|args| {
-                args.iter().map(|t| generic::substitute(t, &me).to_string()).collect()
-            });
-            let fits = found.iter().any(|(got, sig)| {
-                let same = |want: &Vec<String>| match sig {
-                    Some(sig) => sig.fixed.iter().map(CarlaType::to_string).eq(want.iter().cloned()),
-                    None => true,
-                };
-                got.to_string() == ret && args.as_ref().is_none_or(same)
-            });
-            if !fits {
-                let args = args.map(|a| format!("({})", a.join(", "))).unwrap_or_default();
-                return fail(format!("it has a `.{method}`, but not a `({ret}) .{method}{args}`"));
+            for marker in &def.markers {
+                if !all.1.contains(marker) {
+                    all.1.push(marker.clone());
+                }
             }
         }
+        Ok(all)
+    }
+
+    /// `extend Concept for Type`: from here on the type has the markers of the concept.
+    pub fn mark(&mut self, concept: &str, ty: &CarlaType) -> Result<(), String> {
+        let (_, markers) = self.requirements(&[concept.to_string()])?;
+        self.marked.extend(markers.into_iter().map(|m| (m, ty.to_string())));
         Ok(())
+    }
+
+    /// The method of `ty` for `need`.
+    pub fn method_for(&self, ty: &CarlaType, need: &Requirement) -> Result<Method, String> {
+        let full = abi::extension_symbol(ty, &need.name);
+        let found: Vec<(CarlaType, Vec<CarlaType>, Method)> = match self.overloads_of(&full) {
+            all if !all.is_empty() => all
+                .into_iter()
+                .filter(|o| o.sig.variadic.is_none())
+                .map(|o| (o.ret, o.sig.fixed, Method { symbol: o.symbol, takes_self: o.takes_self }))
+                .collect(),
+            _ => match self.lookup(&full) {
+                Some(Symbol::ExternFunction(ret, args) | Symbol::UnfoldFunction(ret, args)) => {
+                    let method = Method { symbol: full, takes_self: true };
+                    vec![(*ret.clone(), Signature::new(args, false).fixed, method)]
+                }
+                _ => vec![],
+            },
+        };
+        if found.is_empty() {
+            return Err(format!("missing extended method `.{}`", need.name));
+        }
+
+        let me = [(concept_fn::SELF.to_string(), ty.clone())];
+        let name = |t: &CarlaType| concept_fn::substitute(t, &me).to_string();
+        let ret = name(&need.ret);
+        let args: Vec<_> = need.args.iter().map(name).collect();
+        found
+            .into_iter()
+            .find(|(got, sig, _)| got.to_string() == ret && sig.iter().map(CarlaType::to_string).eq(args.iter().cloned()))
+            .map(|(_, _, method)| method)
+            .ok_or_else(|| format!("it has a `.{}`, but not a {}", need.name, need.describe(ty)))
+    }
+
+    pub fn check_concept(&self, name: &str, ty: &CarlaType) -> Result<(), String> {
+        let (needs, markers) = self.requirements(&[name.to_string()])?;
+        let fail =
+            |why: String| Err(format!("Type `{}` does not satisfy concept `{name}`: {why}", ty.to_string()));
+
+        // what the function that is being compiled knows of its own `T`
+        if ty.is_opaque() {
+            let vars = self.concept_fn.as_ref().map(|f| f.vars.clone()).unwrap_or_default();
+            let own = vars.into_iter().find(|(v, _)| ty.base_id() == Some(v)).map(|(_, own)| own);
+            let (has, marked) = self.requirements(&own.unwrap_or_default())?;
+            if let Some(need) = needs.iter().find(|n| !has.contains(n)) {
+                return fail(format!("its concepts here have no {}", need.describe(ty)));
+            }
+            if let Some(marker) = markers.iter().find(|m| !marked.contains(m)) {
+                return fail(format!("its concepts here don't include `{marker}`"));
+            }
+            return Ok(());
+        }
+
+        for need in &needs {
+            if let Err(why) = self.method_for(ty, need) {
+                return fail(why);
+            }
+        }
+        match markers.iter().find(|m| !self.marked.contains(&((*m).clone(), ty.to_string()))) {
+            Some(m) => fail(format!("there is no `extend {m} for {} {{}}`", ty.to_string())),
+            None => Ok(()),
+        }
     }
 
     /// The innermost namespace we are in.
