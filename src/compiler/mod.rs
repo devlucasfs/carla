@@ -7,6 +7,7 @@ pub mod modules;
 pub mod nesting;
 pub mod node;
 pub mod norn;
+pub mod panic;
 pub mod patterns;
 pub mod probe;
 pub mod scanner;

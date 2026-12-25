@@ -1,18 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     compiler::{
-        node::Node::{
+        abi, node::Node::{
             self, Declaration, Declare, Expression, Extension, Function, Namespace, Nop, STMTDefer,
             STMTReturn, STMTReturnTuple, STMTReturnVoid, Unfoldable,
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, conditional::Conditional, expressions::{
                 self, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
-            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::LambdaRunner, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
+            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
-        }, probe, visitor, wide,
+        }, panic, probe, visitor, wide,
     }, morgana::{
         self, MorganaContext, MorganaExpr, MorganaGenerator,
         MorganaType::{self, Void},
@@ -39,6 +39,8 @@ pub struct Codegen {
 
     // Variáveis que representam localizações de registradores ou endereços de I/O.
     pub registers: HashMap<String, (Loc, Option<Slice>)>,
+    /// How much of `code` has what is done after a panic (see `after_panics`).
+    pub checked: usize,
 }
 
 fn require(res: Result<(), String>) {
@@ -96,6 +98,75 @@ fn ir_step(dst: &str, increment: bool, carla: &CarlaType, value: &str) -> String
 fn is_literal(v: &str) -> bool {
     let digits = v.strip_prefix('-').unwrap_or(v);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Before the reads and writes of a `volatile!`. Morgana only takes it on the ones that go through a
+/// pointer; for the variables see `volatile_locals`.
+const VOLATILE: &str = "volatile ";
+
+fn volatile(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    for line in code.lines() {
+        if line.starts_with("storep ") || line.starts_with("store ") {
+            out += VOLATILE;
+            out += line;
+        } else if let Some((to, from)) = line
+            .split_once(" = ")
+            .filter(|(_, from)| from.starts_with("deref ") || from.starts_with("load "))
+        {
+            out += &format!("{to} = {VOLATILE}{from}");
+        } else {
+            out += line;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A variable only has to be in the memory if something else knows its address (`&x`): in a
+/// `volatile!` it's read and written through that address. The others stay in registers.
+fn volatile_locals(body: &str) -> String {
+    let made = |kind: &'static str| {
+        body.lines().filter_map(move |l| {
+            let (name, value) = l.split_once(" = ")?;
+            Some((name, value.strip_prefix(kind)?))
+        })
+    };
+    let known: HashSet<&str> = made("ptr_to ").map(|(_, of)| of).collect();
+    let types: HashMap<&str, &str> = made("alloc ")
+        .filter(|(name, ty)| known.contains(name) && !ty.starts_with('{'))
+        .collect();
+
+    let mut out = String::with_capacity(body.len());
+    for line in body.lines() {
+        if let Some((name, value)) = line
+            .strip_prefix(VOLATILE)
+            .and_then(|l| l.strip_prefix("store "))
+            .and_then(|l| l.split_once(' '))
+        {
+            match types.get(name) {
+                Some(ty) => {
+                    let at = fresh_name("a");
+                    out += &format!("{at} = ptr_to {name}\n{VOLATILE}storep {ty} {at}, {value}\n");
+                }
+                None => out += &format!("store {name} {value}\n"),
+            }
+            continue;
+        }
+        if let Some((to, name)) = line.split_once(" = volatile load ") {
+            match types.get(name) {
+                Some(ty) => {
+                    let at = fresh_name("a");
+                    out += &format!("{at} = ptr_to {name}\n{to} = {VOLATILE}deref {ty} {at}\n");
+                }
+                None => out += &format!("{to} = load {name}\n"),
+            }
+            continue;
+        }
+        out += line;
+        out.push('\n');
+    }
+    out
 }
 
 fn ir_declare(name: &str, ty: &MorganaType, value: &str) -> String {
@@ -164,6 +235,17 @@ impl<'a> MorganaExpr<'a> {
         t
     }
 
+    /// A value that goes in a tuple. `pack` looks at the sign, and the result of a comparison
+    /// doesn't have the one of `bool`.
+    fn as_item(&mut self, v: &str, ty: &CarlaType) -> String {
+        if is_literal(v) || ty.to_string() != "bool" {
+            return self.as_name(v, ty);
+        }
+        let t = fresh_name("c");
+        self.line(format!("{t} = cast {} {v}", ty.to_morgana().to_string()));
+        t
+    }
+
     fn as_name(&mut self, v: &str, ty: &CarlaType) -> String {
         if !is_literal(v) {
             return v.to_string();
@@ -196,6 +278,9 @@ impl<'a> MorganaExpr<'a> {
                     self.line(format!("call {name}({})", parts.join(", ")));
                 } else {
                     self.line(format!("{t} = call {name}({})", parts.join(", ")));
+                }
+                if self.syms.modules.has_nopanic() {
+                    self.line(format!("{}{name}", panic::CALLED));
                 }
 
                 (t, s.ty.clone())
@@ -266,6 +351,23 @@ impl<'a> MorganaExpr<'a> {
                 let t = self.fresh();
                 self.line(format!("{t} = syscall {}", parts.join(", ")));
 
+                (t, s.ty.clone())
+            }
+
+            StepOp::Machine(op, inside, args) => {
+                let mut parts = vec![];
+                for a in args {
+                    parts.push(self.value(a)?.0);
+                }
+                let kind = inside.as_ref().map_or(String::new(), |t| format!(" {}", t.to_morgana().to_string()));
+                let line = format!("{op}{kind} {}", parts.join(", "));
+
+                let t = self.fresh();
+                if s.ty.to_morgana() == MorganaType::Void {
+                    self.line(line);
+                } else {
+                    self.line(format!("{t} = {line}"));
+                }
                 (t, s.ty.clone())
             }
 
@@ -402,7 +504,7 @@ impl<'a> MorganaExpr<'a> {
                         ));
                     }
 
-                    names.push(self.as_name(&v, &ty));
+                    names.push(self.as_item(&v, &ty));
                 }
 
                 let t = self.fresh();
@@ -628,11 +730,6 @@ impl Codegen {
                 (Node::Export, _) => self.emit("export"),
                 (STMTDefer(expr), _) => self.defers.push(expr),
 
-                (Declaration(decl), Some(Node::ConceptFn(cf))) => {
-                    self.nodes.remove(0);
-                    sym.define_concept_fn(decl.identifier.clone(), cf.clone());
-                }
-
                 (Declaration(decl), Some(Function(func))) => {
                     if decl._type.is_none() {
                         CompilerOutputs::fatal(
@@ -709,7 +806,7 @@ impl Codegen {
                         };
 
                         let mut cgen = Codegen::new(runner);
-                        let body = cgen.function_body(sym, ret_ty);
+                        let body = cgen.function_body(sym, ret_ty, func.modifiers);
 
                         if matches!(&func.run, LambdaRunner::Scope(_)) {
                             sym.pop_scope();
@@ -734,6 +831,17 @@ impl Codegen {
                     };
 
                     let ctype = decl._type.unwrap();
+
+                    // Norn declares the functions of the top level before the first call. A method,
+                    // or a function of a module, can also be called above where it is
+                    if decl.identifier.starts_with(abi::PREFIX) {
+                        let types = args.iter().map(|(_, ty)| ty.clone()).collect();
+                        sym.forwards.push(morgana::forward(
+                            ctype.to_morgana(),
+                            &decl.identifier,
+                            types,
+                        ));
+                    }
 
                     morgana::function(
                         self,
@@ -810,6 +918,7 @@ impl Codegen {
                     morgana::write(self, &out);
 
                     if !is_register {
+                        let result = self.copied(&expr, &irty, result);
                         self.emit(ir_declare(
                             &decl.identifier,
                             &irty,
@@ -996,6 +1105,12 @@ impl Codegen {
 
                 (Node::For(f), _) => self.for_loop(sym, &f),
 
+                (Node::Volatile(nodes), _) => {
+                    let dest = self.value_to.clone().filter(|_| self.nodes.is_empty());
+                    let code = self.sub(sym, &nodes, true, dest);
+                    self.append(volatile(&code));
+                }
+
                 (Node::IncDec(step), _) => self.incdec(&step),
 
                 (Node::Assign(a), _) => self.assign(sym, &a),
@@ -1100,7 +1215,7 @@ impl Codegen {
                             ));
                         }
 
-                        names.push(self.as_name(&value, &ty));
+                        names.push(self.as_item(&value, &ty));
                     }
 
                     let result = fresh_name("t");
@@ -1199,43 +1314,11 @@ impl Codegen {
 
                 _ => {}
             }
+            self.after_panics(sym);
         }
 
         let defers = self.defers.clone();
         self.run_defers(sym, &defers);
-
-        if ret.is_none() {
-            for (name, params) in sym.take_concept_instantiations() {
-                if let Some(cf) = sym.get_concept_fn(&name).cloned() {
-                    let ret_ty = match sym.lookup(&name) {
-                        Some(Variable(Some(r), ..)) => r.as_ref().clone(),
-                        _ => continue,
-                    };
-                    sym.push_scope();
-                    for (p_name, p_ty) in &params {
-                        sym.push(
-                            p_name,
-                            Variable(Some(Box::new(p_ty.clone())), true, false),
-                        );
-                    }
-                    let runner = visitor::work(&cf.body, sym);
-                    let mut cgen = Codegen::new(runner);
-                    let body = cgen.function_body(sym, ret_ty.clone());
-                    sym.pop_scope();
-                    let args: Vec<_> = params
-                        .iter()
-                        .map(|(n, ty)| (n.clone(), ty.to_morgana()))
-                        .collect();
-                    morgana::function(
-                        self,
-                        ret_ty.to_morgana(),
-                        name,
-                        args,
-                        body,
-                    );
-                }
-            }
-        }
 
         self.code.clone()
     }
@@ -1248,7 +1331,7 @@ impl Codegen {
     }
 
     /// The body of a function. The label of its end is only there if a `return;` goes to it.
-    fn function_body(&mut self, sym: &mut Symbols, ret: CarlaType) -> String {
+    pub fn function_body(&mut self, sym: &mut Symbols, ret: CarlaType, how: Modifiers) -> String {
         self.end = fresh_name("L");
         let mut body = self.generate(sym, Some(ret));
         let end = std::mem::take(&mut self.end);
@@ -1256,13 +1339,81 @@ impl Codegen {
             body.push_str(&morgana::ir_label(&end));
             body.push('\n');
         }
+        if how.volatile {
+            body = volatile(&body);
+        }
+        if body.contains(VOLATILE) {
+            body = volatile_locals(&body);
+        }
+        if how.nopanic {
+            body.insert_str(0, panic::ROOT);
+        }
         body
+    }
+
+    /// After each call and each `panic!` that was just generated: how to leave the function if it
+    /// panicked, which is only for the ones that a `nopanic!` calls. `panic::finish` chooses.
+    fn after_panics(&mut self, sym: &mut Symbols) {
+        let new = self.checked;
+        self.checked = self.code.len();
+        if !self.code[new..].contains(panic::PENDING) {
+            return;
+        }
+        let defers = [&self.outer_defers[..], &self.defers[..]].concat();
+
+        for line in self.code.split_off(new).lines() {
+            let Some(what) = line.strip_prefix(panic::PENDING) else {
+                self.emit(line);
+                continue;
+            };
+            let mut out = Codegen { registers: self.registers.clone(), ..Default::default() };
+            for defer in defers.iter().rev() {
+                out.eval(sym, defer);
+            }
+            // one that panics again changes nothing: it's already leaving
+            let mut leave: String = out
+                .code
+                .lines()
+                .filter(|l| !l.starts_with(panic::PENDING))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            leave += &self.nothing();
+            self.emit(panic::region(what, &leave));
+        }
+        self.checked = self.code.len();
+    }
+
+    /// Returns zero, whatever the type of the function is.
+    fn nothing(&self) -> String {
+        let Some(ret) = &self.ret else { return String::new() };
+        let ty = ret.to_morgana();
+        match ty {
+            Void => format!("{}\n", morgana::ir_jmp(&self.end)),
+            MorganaType::Tuple(_) => {
+                let [v, at, i, top, p, c, q, n] = std::array::from_fn(|_| fresh_name("z"));
+                let size = expressions::layout(ret).map_or(0, |(size, _)| size);
+                let ty = ty.to_string();
+                format!(
+                    "{v} = alloc {ty}\n{at} = ptr_to {v}\n{i} = alloc ptr\nstore {i} {at}\n\
+                     {n} = alloc uint\nstore {n} {size}\n::L{top}::\n{p} = load {i}\n\
+                     storep u8 {p}, 0\n{q} = add {p}, 1\nstore {i} {q}\n{c} = load {n}\n\
+                     {c}b = sub {c}, 1\nstore {n} {c}b\nbrnz {c}b, L{top}\nret {v}\n"
+                )
+            }
+            _ => "ret 0\n".into(),
+        }
     }
 
     /// Runs the calls of `defers`, the last one first.
     fn run_defers(&mut self, sym: &mut Symbols, defers: &[Compiled]) {
-        for defer in defers.iter().rev() {
+        self.after_panics(sym);
+        for (i, defer) in defers.iter().enumerate().rev() {
             self.eval(sym, defer);
+            // the ones that are left still run if this one panics
+            let mine = std::mem::replace(&mut self.defers, defers[..i].to_vec());
+            let outer = std::mem::take(&mut self.outer_defers);
+            self.after_panics(sym);
+            (self.defers, self.outer_defers) = (mine, outer);
         }
     }
 
@@ -1290,6 +1441,17 @@ impl Codegen {
             self.emit(morgana::ir_alloc(name, &irty));
             self.dests.insert(name.to_string(), ty.clone());
         }
+    }
+
+    /// A value that goes in a tuple. `pack` looks at the sign, and the result of a comparison
+    /// doesn't have the one of `bool`.
+    fn as_item(&mut self, v: &str, ty: &CarlaType) -> String {
+        if is_literal(v) || ty.to_string() != "bool" {
+            return self.as_name(v, ty);
+        }
+        let t = fresh_name("c");
+        self.emit(format!("{t} = cast {} {v}", ty.to_morgana().to_string()));
+        t
     }
 
     fn as_name(&mut self, v: &str, ty: &CarlaType) -> String {
@@ -1381,9 +1543,30 @@ impl Codegen {
     fn declare_binding(sym: &mut Symbols, b: &Binding) {
         for (name, ty) in b.names.iter().zip(&b.types) {
             if let Some(name) = name {
-                ensure_symbol(sym, name, ty);
+                if b.scoped {
+                    // its own scope is open: a variable declared after it in the outer one, that is
+                    // already in the table, can have the same name and another type
+                    sym.push(name, Variable(Some(Box::new(ty.clone())), true, false));
+                } else {
+                    ensure_symbol(sym, name, ty);
+                }
             }
         }
+    }
+
+    /// The value of a new variable. Reading a tuple gives its place, so one that comes from another
+    /// variable is copied: changing one of them can't change the other.
+    fn copied(&mut self, from: &Compiled, ty: &MorganaType, value: String) -> String {
+        let (MorganaType::Tuple(_), Some(from)) = (ty, from.variable()) else {
+            return value;
+        };
+        if self.registers.contains_key(from) {
+            return value;
+        }
+        let (addr, copy) = (fresh_name("a"), fresh_name("t"));
+        self.emit(morgana::ir_addr_of(&addr, from));
+        self.emit(morgana::ir_deref(&copy, ty, &addr));
+        copy
     }
 
     fn bind(&mut self, sym: &mut Symbols, b: &Binding) {
@@ -1391,11 +1574,9 @@ impl Codegen {
 
         if b.names.len() == 1 {
             if let Some(name) = &b.names[0] {
-                self.emit(ir_declare(
-                    name,
-                    &b.types[0].to_morgana(),
-                    &value,
-                ));
+                let ty = b.types[0].to_morgana();
+                let value = self.copied(&b.value, &ty, value);
+                self.emit(ir_declare(name, &ty, &value));
             }
 
             return;
@@ -1775,7 +1956,7 @@ impl Codegen {
 
                 let counter = match var {
                     Some(name) => {
-                        ensure_symbol(sym, name, ty);
+                        sym.push(name, Variable(Some(Box::new(ty.clone())), true, false));
                         name.clone()
                     }
 
@@ -1870,6 +2051,11 @@ impl Codegen {
                             self.emit(reg.ir_store(&value));
                         }
                     }
+                } else if let ty @ MorganaType::Tuple(_) = a.ty.to_morgana() {
+                    // `store` is only for numbers: a tuple goes through its address
+                    let addr = fresh_name("a");
+                    self.emit(morgana::ir_addr_of(&addr, name));
+                    self.emit(morgana::ir_store_deref(&ty, &addr, &value));
                 } else {
                     self.emit(morgana::ir_store(name, &value));
                 }

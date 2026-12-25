@@ -1,0 +1,76 @@
+-- Two HALs in the same chip: `hal`, and one made here that shares nothing with it. The drivers are the ones
+-- of `embedded`, and they take the two, alone or mixed.
+..@import("hal");
+
+using my_pin = |int|;                           -- the pin of the LED, by its registers or by the IDF
+using my_port = |int|;                          -- a serial that also counts its bytes
+using my_clock = |int|;
+
+constexpr(runa: arch == avr) {
+    extend my_pin {
+        my_pin init = fn() { reg[mem, 0x24, 8, 5..=5] = 0b1; return 13,; }
+        void high = fn(self) { reg[mem, 0x25, 8, 5..=5] = 0b1; }
+        void low  = fn(self) { reg[mem, 0x25, 8, 5..=5] = 0b0; }
+        bool read = fn(self) { reg[mem, 0x23, 8, 5..=5].* != 0 }
+    }
+    void my_send = fn(uint8 v) { while reg[mem, 0xC0, 8, 5..=5].* == 0 {} reg[mem, 0xC6, 8] = v as int8; }
+}
+constexpr(runa: arch == xtensa_lx7) {
+    extern int gpio_set_level = fn(int pin, int on);
+    extern int gpio_get_level = fn(int pin);
+    extend my_pin {
+        my_pin init = fn() { pin_output(2); return 2,; }
+        void high = fn(self) { let _r := gpio_set_level(self->0.*, 1); }
+        void low  = fn(self) { let _r := gpio_set_level(self->0.*, 0); }
+        bool read = fn(self) { gpio_get_level(self->0.*) != 0 }
+    }
+    extern int esp_rom_output_tx_one_char = fn(byte c);
+    void my_send = fn(uint8 v) { let _r := esp_rom_output_tx_one_char(v as byte); }
+}
+extend my_port {
+    my_port init = fn() { return 0,; }
+    void put   = fn(self, uint8 v) { my_send(v); self->0.* += 1; }
+    bool ready = fn(self) { false }
+    uint8 get  = fn(self) { 0 as uint8 }
+}
+extend my_clock {                               -- runs twice as fast
+    my_clock init = fn() { return 0,; }
+    uint32 micros = fn(self) { hal_micros() * 2 }
+    void delay_us = fn(self, int us) { hal_delay(us / 2); }
+}
+
+-- The driver: it doesn't know which HAL it has
+void show = fn<S: Serial, P: Pin, C: Clock>(S* out, P* led, C* clock, c_strz name) {
+    say(out, name); say(out, " ");
+    led.*.high(); clock.*.delay_us(10); say(out, led.*.read()); say(out, " ");
+    led.*.low(); clock.*.delay_us(10); say(out, led.*.read());
+    let from := millis();
+    wait_ms(clock, 40 as uint32);
+    let took := millis() - from;
+    say(out, " waited "); say_line(out, took >= 39 && took <= 42);
+}
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32); let led := gpio.init(LED); led.output(); let time := chip_clock.init();
+    let port := my_port.init(); let pin := my_pin.init(); let fast := my_clock.init();
+    show(&out, &led, &time, "hal hal");
+    show(&port, &pin, &time, "mine mine");
+    show(&port, &led, &time, "mine hal");
+    show(&out, &pin, &time, "hal mine");
+    show(&out, &pin, &fast, "fast (waits half, so false)");
+    let sent := &port; say(&out, "bytes of mine "); say_line(&out, sent->0.*);
+
+    let n := 0; let a := micros(); while n < 10000 { led.high(); led.low(); n++; } let b := micros();
+    n = 0; while n < 10000 { flip(&led); n++; } let c := micros();
+    n = 0; while n < 10000 { flip_gpio(&led); n++; } let d := micros();
+    say(&out, "10000 pulses us: in the loop "); say(&out, b - a);
+    say(&out, ", in a function "); say(&out, d - c); say(&out, ", in one with a concept "); say_line(&out, c - b);
+    let bus := i2c.init(SDA, SCL, 100);
+    say(&out, "nobody "); say_line(&out, i2c_found(&bus, 80 as uint8));
+    say_line(&out, "done"); out.flush();
+    0
+}
+void flip = fn<P: Output>(P* p) { p.*.high(); p.*.low(); }
+void flip_gpio = fn(gpio* p) { p.*.high(); p.*.low(); }

@@ -1,0 +1,29 @@
+-- Every `atomic!`, in every size
+const io := @import("stdio");
+@for t in (int8, uint8, int16, uint16, int32, uint32, int64, uint64, int, uint) {
+    void test_$t = fn() {
+        let v := 7 as $t; let p := &v;
+        let a := atomic! add(p, 5); let b := atomic! sub(p, 2); let c := atomic! and(p, 6); let d := atomic! or(p, 9); let e := atomic! xor(p, 3);
+        let f := atomic! swap(p, 100); let g := atomic! cas(p, 100, 101); let h := atomic! cas(p, 100, 50); let i := atomic! load(p);
+        atomic! store(p, 60); atomic! fence(); atomic! pause();
+        io.printf("% % % % % % % % % %\n", a, b, c, d, e, f, g, h, i, v);
+        let x := 0 as $t; let y := &x; let z := atomic! sub(y, 1); io.printf("% % ", z, x); let w := atomic! cas(y, x, 3); io.printf("% % %\n", w, x, atomic! add(&x, 1) + 1);
+    }
+}
+-- the same, when nobody reads what was there: other instructions
+@for t in (int8, uint16, int32, uint64) {
+    void un_$t = fn($t* p) { let _a := atomic! add(p, 9); let _b := atomic! sub(p, 2); let _c := atomic! or(p, 24); let _d := atomic! and(p, 29); let _e := atomic! xor(p, 5); }
+}
+-- the same results, whatever the order
+@for t in (uint8, int16, int32, uint64) { @for o in (monotonic, acquire, release, acq_rel, seq_cst) {
+    void order_$t$o = fn($t* p) { let a := atomic! add(p, 9, .$o); let b := atomic! sub(p, 2, .$o); let c := atomic! or(p, 24, .$o); let d := atomic! and(p, 29, .$o); let e := atomic! xor(p, 5, .$o); let f := atomic! swap(p, 70, .$o); let g := atomic! cas(p, 70, 71, .$o); let h := atomic! cas(p, 70, 5, .$o); io.printf("% % % % % % % % %\n", a, b, c, d, e, f, g, h, p.*); }
+} }
+@_start
+int main = fn() {
+    @for t in (int8, uint8, int16, uint16, int32, uint32, int64, uint64, int, uint) { test_$t(); }
+    @for t in (uint8, int16, int32, uint64) { let o$t := 7 as $t; @for o in (monotonic, acquire, release, acq_rel, seq_cst) { o$t = 7 as $t; order_$t$o(&o$t); } }
+    let n := 5; let q := &n; let pp := &q; let m := 9; let was := atomic! swap(pp, &m); io.printf("% % %\n", was.*, q.*, atomic! load(pp) == &m);
+    let i := 0; let s := 0; while i < 1000 { s += atomic! add(&n, i); i++; } io.printf("% %\n", s, n);
+    @for t in (int8, uint16, int32, uint64) { let v$t := 100 as $t; un_$t(&v$t); io.printf("% ", v$t); } let last := 1; let _x := atomic! swap(&last, 8); let _y := atomic! cas(&last, 8, 9); io.printf("%\n", last);
+    0
+}

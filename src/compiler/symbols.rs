@@ -1,6 +1,6 @@
 use std::{
     backtrace::Backtrace,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
 };
 
 use crate::{
@@ -9,6 +9,7 @@ use crate::{
         modules::Modules,
         patterns::{
             expressions::Expr,
+            generic::{self, GenericFn, Instance},
             lambda::Arg,
             types::{CarlaType, Variadic},
         },
@@ -20,6 +21,42 @@ use crate::{
 };
 
 type Stack<T> = Vec<T>;
+
+/// The names of a scope, in the order that they were declared. What was erased leaves a hole, so
+/// the position of the others doesn't change.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Scope {
+    names: Vec<Option<(String, Symbol)>>,
+    /// Where the first one with each name is.
+    first: HashMap<String, usize>,
+}
+
+impl Scope {
+    fn push(&mut self, name: String, symbol: Symbol) {
+        self.first.entry(name.clone()).or_insert(self.names.len());
+        self.names.push(Some((name, symbol)));
+    }
+
+    fn get(&self, name: &str) -> Option<&Symbol> {
+        self.names[*self.first.get(name)?].as_ref().map(|(_, symbol)| symbol)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.first.contains_key(name)
+    }
+
+    fn erase(&mut self, name: &str) -> bool {
+        let Some(at) = self.first.remove(name) else {
+            return false;
+        };
+        self.names[at] = None;
+        let same = |n: &Option<(String, Symbol)>| n.as_ref().is_some_and(|(n, _)| n == name);
+        if let Some(next) = self.names[at..].iter().position(same) {
+            self.first.insert(name.to_string(), at + next);
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Symbol {
@@ -81,7 +118,7 @@ struct NamespaceAlias {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Symbols {
-    stack: Stack<Vec<(String, Symbol)>>,
+    stack: Stack<Scope>,
     extending: Option<CarlaType>,
     namespacing: Vec<String>,
     namespaces: HashSet<Vec<String>>,
@@ -94,30 +131,30 @@ pub struct Symbols {
     /// current namespace, like any other symbol): key -> (scope index, real symbol name).
     aliases: HashMap<String, (usize, String)>,
     concepts: HashMap<String, ConceptDef>,
-    concept_fns: HashMap<String, ConceptFn>,
-    last_declared_fn: Option<String>,
-    concept_instantiations: Vec<(String, Vec<(String, CarlaType)>)>,
+    /// The functions with type parameters, by the name of their symbol.
+    generics: HashMap<String, Vec<GenericFn>>,
+    type_vars: Vec<(String, CarlaType)>,
+    instantiated: HashSet<String>,
+    instances: VecDeque<Instance>,
+    /// The declarations, for Morgana, of the functions that can be called above where they are.
+    pub forwards: Vec<String>,
     pub modules: Modules,
+}
+
+/// `(ret) T.name` or `(ret) T.name(args)`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirement {
+    pub name: String,
+    pub ret: CarlaType,
+    pub args: Option<Vec<CarlaType>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConceptDef {
     pub name: String,
-    pub required_methods: Vec<(String, CarlaType)>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConceptParam {
-    pub type_var: Option<String>,
-    pub concept: Option<String>,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConceptFn {
-    pub type_params: Vec<String>,
-    pub params: Vec<ConceptParam>,
-    pub body: Vec<crate::compiler::nesting::Context>,
+    /// The `T` of the definition, which can also be in the types of the methods.
+    pub var: String,
+    pub required_methods: Vec<Requirement>,
 }
 
 impl Symbols {
@@ -144,57 +181,93 @@ impl Symbols {
         self.concepts.insert(def.name.clone(), def);
     }
 
-    pub fn define_concept_fn(&mut self, name: String, func: ConceptFn) {
-        self.concept_fns.insert(name, func);
+    /// The function `f`, which has type parameters. More than one can have the same name.
+    pub fn define_generic(&mut self, f: GenericFn) -> Result<(), String> {
+        let all = self.generics.entry(f.base.clone()).or_default();
+        // a statement can be parsed more than once
+        all.retain(|old| !old.same_place(&f));
+        all.push(f);
+        Ok(())
     }
 
-    pub fn get_concept_fn(&self, name: &str) -> Option<&ConceptFn> {
-        self.concept_fns.get(name)
+    pub fn generics_of(&self, name: &str) -> Option<Vec<GenericFn>> {
+        self.generics.get(&self.canonical(name)).filter(|all| !all.is_empty()).cloned()
     }
 
-    pub fn set_last_declared_fn(&mut self, name: String) {
-        self.last_declared_fn = Some(name);
-    }
-
-    pub fn take_last_declared_fn(&mut self) -> Option<String> {
-        self.last_declared_fn.take()
-    }
-
-    pub fn record_concept_instantiation(
-        &mut self,
-        name: String,
-        params: Vec<(String, CarlaType)>,
-    ) {
-        if !self.concept_instantiations.iter().any(|(n, _)| n == &name) {
-            self.concept_instantiations.push((name, params));
+    /// A version of a generic function that has to be compiled, once.
+    pub fn add_instance(&mut self, name: &str, new: Instance, limit: usize) -> Result<(), String> {
+        if !self.instantiated.insert(name.to_string()) {
+            return Ok(());
         }
+        if self.instantiated.len() > limit {
+            return Err(format!("`{name}`: too many versions of generic functions ({limit})"));
+        }
+        // whatever the scope of the call is, the others find it too
+        if let Some(global) = self.stack.first_mut() {
+            let ret = Some(Box::new(new.ret().clone()));
+            global.push(name.to_string(), Symbol::Variable(ret, true, true));
+        }
+        self.instances.push_back(new);
+        Ok(())
     }
 
-    pub fn take_concept_instantiations(&mut self) -> Vec<(String, Vec<(String, CarlaType)>)> {
-        std::mem::take(&mut self.concept_instantiations)
+    pub fn next_instance(&mut self) -> Option<Instance> {
+        self.instances.pop_front()
+    }
+
+    /// What `T` is in the generic function that is being compiled.
+    pub fn type_var(&self, name: &str) -> Option<&CarlaType> {
+        self.type_vars.iter().find(|(v, _)| v == name).map(|(_, ty)| ty)
+    }
+
+    /// Returns the ones it had before.
+    pub fn set_type_vars(&mut self, vars: Vec<(String, CarlaType)>) -> Vec<(String, CarlaType)> {
+        std::mem::replace(&mut self.type_vars, vars)
     }
 
     pub fn get_concept(&self, name: &str) -> Option<&ConceptDef> {
         self.concepts.get(name)
     }
 
-    pub fn has_concept_method(&self, method: &str) -> bool {
-        self.concepts
-            .values()
-            .any(|c| c.required_methods.iter().any(|(m, _)| m == method))
-    }
+    pub fn check_concept(&self, name: &str, ty: &CarlaType) -> Result<(), String> {
+        let def = self.concepts.get(name).ok_or_else(|| format!("Unknown concept `{name}`"))?;
+        let me = [(def.var.clone(), ty.clone())];
 
-    pub fn check_concept(&self, concept_name: &str, ty: &CarlaType) -> Result<(), String> {
-        let Some(def) = self.concepts.get(concept_name) else {
-            return Err(format!("Unknown concept `{concept_name}`"));
-        };
-        for (method, _) in &def.required_methods {
-            let full = crate::compiler::abi::extension_symbol(ty, method);
-            if self.lookup(&full).is_none() {
-                return Err(format!(
-                    "Type `{}` does not satisfy concept `{concept_name}`: missing extended method `.{method}`",
-                    ty.to_string()
-                ));
+        for need in &def.required_methods {
+            let method = &need.name;
+            let full = abi::extension_symbol(ty, method);
+            let found: Vec<(CarlaType, Option<Signature>)> = match self.overloads_of(&full) {
+                all if !all.is_empty() => all.into_iter().map(|o| (o.ret, Some(o.sig))).collect(),
+                _ => match self.lookup(&full) {
+                    Some(Symbol::Variable(Some(ret), _, true)) => vec![(*ret.clone(), None)],
+                    Some(Symbol::ExternFunction(ret, args) | Symbol::UnfoldFunction(ret, args)) => {
+                        vec![(*ret.clone(), Some(Signature::new(args, false)))]
+                    }
+                    _ => vec![],
+                },
+            };
+
+            let fail = |why: String| {
+                Err(format!("Type `{}` does not satisfy concept `{name}`: {why}", ty.to_string()))
+            };
+            if found.is_empty() {
+                return fail(format!("missing extended method `.{method}`"));
+            }
+
+            let ret = generic::substitute(&need.ret, &me).to_string();
+            let args: Option<Vec<_>> = need.args.as_ref().map(|args| {
+                args.iter().map(|t| generic::substitute(t, &me).to_string()).collect()
+            });
+            let fits = found.iter().any(|(got, sig)| {
+                let same = |want: &Vec<String>| match sig {
+                    Some(sig) => sig.fixed.iter().map(CarlaType::to_string).eq(want.iter().cloned()),
+                    None => true,
+                };
+                got.to_string() == ret && args.as_ref().is_none_or(same)
+            });
+            if !fits {
+                let args = args.map(|a| format!("({})", a.join(", "))).unwrap_or_default();
+                return fail(format!("it has a `.{method}`, but not a `({ret}) .{method}{args}`"));
             }
         }
         Ok(())
@@ -332,14 +405,14 @@ impl Symbols {
     /// it) since the innermost scope had `since` of them.
     pub fn declared_since(&self, since: usize) -> Vec<String> {
         let prefix = self.declared_name("");
-        let scope = self.stack.last().map_or(&[][..], Vec::as_slice);
+        let scope = self.stack.last().map_or(&[][..], |s| s.names.as_slice());
         let new = scope.get(since..).unwrap_or_default();
-        new.iter().filter_map(|(name, _)| name.strip_prefix(&prefix)).map(Into::into).collect()
+        new.iter().flatten().filter_map(|(name, _)| name.strip_prefix(&prefix)).map(Into::into).collect()
     }
 
     /// How many names the innermost scope has.
     pub fn declared(&self) -> usize {
-        self.stack.last().map_or(0, Vec::len)
+        self.stack.last().map_or(0, |s| s.names.len())
     }
 
     /// The namespaces and the aliases of namespaces that are directly inside the one where we are,
@@ -441,7 +514,7 @@ impl Symbols {
             .checked_sub(1)
             .ok_or_else(|| String::from("there is no scope to declare the alias in"))?;
 
-        if self.stack[depth].iter().any(|(n, _)| n == key) {
+        if self.stack[depth].has(key) {
             return Err(format!(
                 "`{}` is already declared in this scope",
                 abi::display_name(key)
@@ -484,17 +557,12 @@ impl Symbols {
 
     /// Index of the innermost scope that declares `id` as a real symbol.
     fn scope_depth_of(&self, id: &str) -> Option<usize> {
-        self.stack
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, scope)| scope.iter().any(|(name, _)| name == id))
-            .map(|(depth, _)| depth)
+        self.stack.iter().rposition(|scope| scope.has(id))
     }
 
     /// The names of the types that exist here.
     pub fn type_names(&self) -> Vec<String> {
-        let all = self.stack.iter().flatten();
+        let all = self.stack.iter().flat_map(|s| s.names.iter().flatten());
         all.filter(|(_, s)| matches!(s, Symbol::BType(_) | Symbol::TypeAlias(_)))
             .map(|(name, _)| name.clone())
             .collect()
@@ -526,11 +594,10 @@ impl Symbols {
         }
 
         let key = if local { name.to_string() } else { abi::namespace_symbol(path, name) };
-        let scope = self.stack.last().map_or(&[][..], Vec::as_slice);
-        match scope.iter().find(|(n, _)| *n == key) {
+        match self.stack.last().and_then(|scope| scope.get(&key)) {
             None => {}
             // two files of the same namespace can have private ones with the same name
-            Some((_, Symbol::Const(_, other, shown))) if *other != file => {
+            Some(Symbol::Const(_, other, shown)) if *other != file => {
                 if *shown || !our {
                     return Ok(());
                 }
@@ -617,7 +684,7 @@ impl Symbols {
     }
 
     pub fn push_scope(&mut self) {
-        self.stack.push(vec![]);
+        self.stack.push(Scope::default());
     }
 
     /// Pops the innermost scope and drops the aliases (symbol and namespace)
@@ -639,14 +706,7 @@ impl Symbols {
 
     /// The plain lookup, without looking at aliases.
     fn lookup_raw(&self, id: &str) -> Option<&Symbol> {
-        for scope in self.stack.iter().rev() {
-            for (name, symbol) in scope {
-                if name == id {
-                    return Some(symbol);
-                }
-            }
-        }
-        None
+        self.stack.iter().rev().find_map(|scope| scope.get(id))
     }
 
     pub fn push<T: ToString>(&mut self, id: T, sym: Symbol) {
@@ -667,17 +727,19 @@ impl Symbols {
             unreachable!()
         };
 
-        top.push((id.to_string(), sym));
+        top.push(id.to_string(), sym);
     }
 
     /// Removes the innermost declaration of `id`. If there is none but `id` is
     /// an alias, removes the alias (never the symbol it points to).
+    ///
+    /// Inside of a function, what is outside of all of them stays.
     pub fn erase<T: ToString>(&mut self, id: T) {
         let id = id.to_string();
+        let top = if self.is_local() { self.depth_of_top() } else { 0 };
 
-        for scope in self.stack.iter_mut().rev() {
-            if let Some(pos) = scope.iter().position(|(name, _)| *name == id) {
-                scope.remove(pos);
+        for scope in self.stack.iter_mut().skip(top).rev() {
+            if scope.erase(&id) {
                 return;
             }
         }

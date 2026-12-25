@@ -1,0 +1,11 @@
+0 1
+1 14
+size 24 ok 1
+<one><two><><last and more>
+wrote 1
+lines 5000 bad 0 size 110000
+line NUMBER
+rename 1 0 remove 1 0
+folder 1 0 1
+missing 0
+sleep 1 clock 1 took 1

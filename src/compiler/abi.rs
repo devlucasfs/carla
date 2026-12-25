@@ -3,6 +3,8 @@ use crate::compiler::{
     symbols::{Signature, Symbols},
 };
 
+/// What every name made here starts with.
+pub const PREFIX: &str = "__carla_abi_";
 pub const EXTENSION_PREFIX: &str = "__carla_abi_extension";
 pub const NAMESPACE_PREFIX: &str = "__carla_abi_ns";
 pub const OVERLOAD_MARK: &str = "__ov";

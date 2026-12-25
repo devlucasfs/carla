@@ -3,7 +3,7 @@
 
 # Carla
 
-**Carla** is a multi-paradigm systems programming language. It gives you direct control over memory, system calls and data layout, with an explicit syntax and a small set of abstractions: tuples, extensions, concepts and compile-time type reflection. It has its own backend: there is no LLVM to install, no libc to link and no runtime to start.
+**Carla** is a multi-paradigm systems programming language. It gives you direct control over memory, system calls and data layout, with an explicit syntax and a small set of abstractions: tuples, extensions, generics with concepts, and compile-time type reflection. It has its own backend: there is no LLVM to install, no libc to link and no runtime to start. The same language goes from a PC with threads to an Arduino with 2 KiB of RAM.
 
 ```carla
 ..@import("json");
@@ -16,20 +16,27 @@ extend Person {
 }
 
 -- in main
-let p := Person.make("Lucas", 14 as byte);
+let p := Person.make("Lucas", 17 as byte);
 let text := p.to_json();
 defer text.deinit();
 io.println(text);
 ```
 
 ```text
-{"name":"Lucas","age":14}
+{"name":"Lucas","age":17}
 ```
 
-**[Documentation](https://carla-lang.vercel.app)** · [Getting started](#getting-started) · [The language](#the-language) · [The ecosystem](#the-ecosystem) · [The compiler](#the-compiler) · [Benchmarks](#benchmarks)
+**[Documentation](https://carla-lang.vercel.app)** · [Getting started](#getting-started) · [The language](#the-language) · [The standard library](#the-standard-library) · [The ecosystem](#the-ecosystem) · [The compiler](#the-compiler) · [Benchmarks](#benchmarks)
 
 > [!WARNING]
 > **Carla is in alpha.** Expect breaking changes between versions, `TODO`s in the code and some debug messages in **Portuguese**. The documentation has a list of the known limitations.
+
+## What's new in 26.5, The System Expansion
+
+- **A standard library for real programs:** texts, regular expressions, mathematics, containers, files, allocators and [threads](#threads-and-atomics), on Linux, Windows, macOS and Android, without the C library.
+- **Hardware:** [one HAL](#the-same-program-on-three-boards) for the Arduino Uno, the ESP32 and the STM32F103, and drivers that work with any other.
+- **Generic functions,** and concepts for values of every size, with more than one parameter of the same type.
+- **`atomic!`** with memory orders, **`volatile!`**, **`panic!`** and **`nopanic!`**.
 
 ## Getting started
 
@@ -126,26 +133,31 @@ Point {
 42
 ```
 
-### Concepts
+### Generics and concepts
 
-A concept says what a type must be able to do, and it is checked where the function is called.
+A generic function has a version for each type that calls it. A concept says what that type must be able to do, and is checked where the function is called: the error is about your type, not about the inside of the function.
 
 ```carla
-concept Scalable = T where (int) T.twice;
+concept Shape = T where (int) T.area();
 
-extend int   { int twice = fn(self) { self.* * 2 } }
-extend int32 { int twice = fn(self) { .(self.* as int) * 2 } }
+using Square = |int|;
+using Box = |int, int|;
+extend Square { int area = fn(self) { self->0.* * self->0.* } }
+extend Box    { int area = fn(self) { self->0.* * self->1.* } }
+Square square_of = fn(int side) { return side,; }
+Box box_of = fn(int w, h) { return w, h; }
 
-int four_times = fn<T>(T: Scalable v) { v.twice() * 2 }
+T biggest = fn<T>(T a, b) { if a > b { return a; } b }
+int both = fn<A: Shape, B: Shape>(A a, B b) { a.area() + b.area() }
 
 -- in main
-let a := 10;
-let b := 20 as int32;
-io.printf("% %\n", four_times(a), four_times(b));
+io.printf("% %\n", biggest(3, 8), biggest(2.5, 1.5));
+io.printf("%\n", both(square_of(3), box_of(4, 5)));
 ```
 
 ```text
-40 80
+8 2.5
+29
 ```
 
 ### Compile time
@@ -191,14 +203,157 @@ straight from the kernel
 called through an address
 ```
 
+| Word | What it does |
+| --- | --- |
+| `reg[...]` | A register, a port or an address of the hardware, down to the bit |
+| `volatile!` | Every read and write is done, in the order that you wrote it: for what an interrupt or the hardware changes |
+| `atomic!` | One operation that no other thread sees half done |
+| `panic!("why")` | Writes the reason and the place, and ends the program |
+| `nopanic!` | A function that always comes back |
+
+A `nopanic!` function that panics, or calls something that does, runs the `defer`s and returns zero. It is made at compile time: there is no table to unwind, it works in the microcontrollers, and a program without it pays nothing.
+
+```carla
+int halve = fn(int v) { if v % 2 != 0 { panic!("odd"); } v / 2 }
+int safe_halve = fn(int v) nopanic! { halve(v) + 100 }
+
+void wait = fn(uint8* status) volatile! { while status.* == 0 {} }      -- reads it every time
+
+-- in main
+let ready := 1 as uint8;
+wait(&ready);
+io.printf("% %\n", safe_halve(8), safe_halve(7));
+```
+
+```text
+104 0
+```
+
 ### Principles
 
 - **Explicit and predictable.** No implicit conversions, and no hidden allocations in the core language.
 - **A keyword has one meaning**, whatever the context.
 - **Tuples instead of structs.** One mechanism for grouping data, with a visible layout.
 - **No runtime global variables.** Only compile-time constants are global.
-- **A small core.** The standard library is closer to C's than to a large runtime's.
+- **A small core.** The standard library is plain Carla on top of it, and you only pay for what you import.
 - **Embeddable.** Carla adapts to the host system, not the other way around.
+
+## The standard library
+
+Plain Carla, in `~/.carla/libs`, without the C library. The integers of every size have the same methods, and so do the three kinds of text.
+
+```carla
+..@import("numbers");
+..@import("text");
+..@import("regex");
+..@import("math");
+
+-- in main
+io.printf("% %\n", 48::gcd(36), 48::count_ones());
+
+let line := "  due 12-25 ";
+io.printf("[%] %\n", line.trimmed(), line.contains("due"));
+
+let date := regex.init("(\\d+)-(\\d+)");
+defer date.deinit();
+if let found, ok := date.find(line); ok { io.printf("% has day %\n", found, date.group(2)); }
+
+if let a, b, count := bhaskara(1.0, -5.0, 6.0); count == 2 { io.printf("% %\n", a, b); }
+```
+
+```text
+12 2
+[due 12-25] 1
+12-25 has day 25
+2.0 3.0
+```
+
+| For | Libraries |
+| --- | --- |
+| Text | `stdio`, `strings`, `text`, `regex` (in linear time), `json` |
+| Numbers | `numbers`, `math` (equations, geometry, statistics, polynomials, matrices), `random` |
+| Data | `containers` (vectors and maps), `algo` (sort and search), `concepts` |
+| Memory | `memory`, `mem` (copy, fill, compare), `arena`, `nashj` (handles that let it close the gaps) |
+| System | `files`, `clock`, `errors`, `sys`, `net/request`, `net/dns` |
+| Threads | `threads`, `parallel` and `parallel_math` (sort, search and multiply matrices in all the cores) |
+| Boards | `hal`, `embedded` |
+
+### Threads and atomics
+
+`threads` has threads, mutexes, read-write locks, semaphores, signals, channels and workers, on the four systems and on the ESP32. `atomic!` is part of the language, and is a single instruction where the processor has one.
+
+```carla
+..@import("threads");
+
+using Post = |int, int|;                              -- a value, and whether it's ready
+Post empty = fn() { return 0, 0; }
+
+void writer = fn(Post* p) {
+    p->0.* = 42;
+    atomic! store(p->1, 1, .release);                 -- who sees the 1 also sees the 42
+}
+void count = fn(int* total, int from, int to) {
+    let _old := atomic! add(total, to - from, .monotonic);
+}
+
+-- in main
+let total := 0;
+parallel(10000, ::count, &total);                     -- pieces of 0..10000, in all the cores
+io.printf("%\n", total);
+
+let post := empty();
+let p := &post;
+let t := thread.start(::writer, p);
+while atomic! load(p->1, .acquire) == 0 { atomic! pause(); }
+io.printf("%\n", p->0.*);
+t.join();
+```
+
+```text
+10000
+42
+```
+
+The orders are `.monotonic`, `.acquire`, `.release`, `.acq_rel` and `.seq_cst`, which is the default. One that makes no sense for the operation doesn't compile.
+
+### The same program on three boards
+
+`hal` has the pins, serial, PWM, analog, SPI and I2C of the Arduino Uno, the ESP32 and the STM32F103 ("blue pill"):
+
+```carla
+-- blink.crl
+..@import("hal");
+
+@_start
+int main = fn() {
+    hal_start();
+    let led := gpio.init(LED);
+    led.output();
+    while true { led.toggle(); delay_ms(500 as uint32); }
+    0
+}
+```
+
+```sh
+carla build -t avr_atmega328p -M arduino
+carla build -t xtensa_lx7 -M esp32
+carla build -t llvm --larch:stm32f103
+```
+
+It is one HAL, not the only one. A driver written with the concepts of `embedded` (`Pin`, `Serial`, `SpiBus`, `I2cBus`, `Clock`...) takes any type that has the methods, so yours can go in its place:
+
+```carla
+-- driver.crl
+..@import("embedded");
+
+void pulse = fn<P: Output, C: Clock>(P* pin, C* clock) {
+    pin.*.high();
+    clock.*.delay_us(10);
+    pin.*.low();
+}
+```
+
+The Uno and the ESP32 were tested on real boards, and the STM32 in an emulator.
 
 ## The ecosystem
 
@@ -233,8 +388,6 @@ workspace/
 | `carla lsp` | Starts the language server, for the editors |
 | `carla version`, `carla help` | Version, and every command with its flags |
 
-The standard library is plain Carla, in `~/.carla/libs`: text, input and output, memory, errors, JSON, floating point and wide numbers.
-
 ### Editors
 
 `carla lsp` is a language server that works with the parser and the types of the compiler itself: errors while you type, completion, hover, signatures, definitions, references, the types of the variables and a formatter.
@@ -257,6 +410,7 @@ The compiler is written in Rust, in this repository. A file goes through these s
 | [`src/commands`](./src/commands) | The commands of `carla` |
 | [`default`](./default) | The files of a new project |
 | [`benchmarks`](./benchmarks) | The programs of the table below |
+| [`tests`](./tests) | The standard library, 411 programs that stress threads, atomics and panics, and the programs for the boards |
 
 It compiles to Linux, Windows, macOS and Android, on x86_64 and ARM64, to AVR and to the ESP32, and through an optional LLVM backend to RISC-V, STM32 and any Cortex-M. The targets are defined by Morgana, and the documentation has the list with what each one needs.
 
@@ -266,49 +420,49 @@ The same 27 algorithms written the same way in each language, single-threaded. T
 
 | | Carla | Go | Rust | Zig |
 | --- | ---: | ---: | ---: | ---: |
-| **Time** | **1.00** | 1.26 | 1.04 | 1.07 |
+| **Time** | **1.00** | 1.26 | 1.05 | 1.07 |
 | **Binary size** (`fib`, default build) | **14 KiB** | 2,496 KiB | 4,247 KiB | 3,754 KiB |
 
 Counting a difference of up to 5% as a tie:
 
 | Carla against | Faster | Level | Slower |
 | --- | ---: | ---: | ---: |
-| Go | 15 | 12 | 0 |
+| Go | 14 | 13 | 0 |
 | Rust | 8 | 16 | 3 |
-| Zig | 5 | 19 | 3 |
+| Zig | 6 | 18 | 3 |
 
 <details>
 <summary>Every program, in milliseconds</summary>
 
 | Benchmark | Carla | Go | Rust | Zig |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | **301** | 461 | 284 | 285 |
-| `ackermann` | **110** | 269 | 110 | 160 |
-| `tak` | **664** | 897 | 819 | 954 |
-| `nqueens` | **177** | 188 | 175 | 168 |
-| `collatz` | **216** | 496 | 274 | 214 |
-| `gcd` | **165** | 166 | 166 | 165 |
-| `primes` | **414** | 417 | 415 | 414 |
-| `modpow` | **70** | 68 | 69 | 69 |
-| `fnv` | **300** | 302 | 299 | 299 |
-| `crc32` | **402** | 404 | 401 | 405 |
-| `strsearch` | **183** | 228 | 176 | 179 |
-| `life` | **396** | 575 | 416 | 419 |
-| `insertion` | **153** | 216 | 157 | 157 |
-| `quicksort` | **315** | 333 | 323 | 305 |
-| `heapsort` | **384** | 424 | 428 | 399 |
-| `bsearch` | **471** | 585 | 591 | 470 |
-| `sieve` | **460** | 469 | 465 | 461 |
-| `sum` | **65** | 260 | 65 | 257 |
-| `matmul` | **38** | 56 | 48 | 38 |
-| `floyd` | **64** | 95 | 84 | 65 |
-| `knapsack` | **211** | 219 | 194 | 224 |
-| `lcs` | **390** | 395 | 416 | 383 |
-| `nbody` | **85** | 86 | 78 | 57 |
-| `mandelbrot` | **135** | 134 | 138 | 138 |
-| `spectral` | **111** | 112 | 111 | 110 |
-| `chase` | **581** | 590 | 564 | 579 |
-| `hashtable` | **434** | 456 | 430 | 440 |
+| `fib` | **302** | 467 | 284 | 283 |
+| `ackermann` | **111** | 259 | 111 | 163 |
+| `tak` | **660** | 884 | 810 | 943 |
+| `nqueens` | **176** | 187 | 174 | 167 |
+| `collatz` | **214** | 494 | 272 | 213 |
+| `gcd` | **165** | 166 | 165 | 164 |
+| `primes` | **413** | 416 | 414 | 414 |
+| `modpow` | **70** | 68 | 69 | 68 |
+| `fnv` | **298** | 299 | 298 | 297 |
+| `crc32` | **396** | 398 | 397 | 400 |
+| `strsearch` | **180** | 224 | 174 | 177 |
+| `life` | **388** | 568 | 410 | 415 |
+| `insertion` | **154** | 216 | 157 | 158 |
+| `quicksort` | **324** | 339 | 332 | 314 |
+| `heapsort` | **398** | 447 | 446 | 423 |
+| `bsearch` | **519** | 638 | 660 | 511 |
+| `sieve` | **559** | 569 | 556 | 552 |
+| `sum` | **67** | 279 | 68 | 271 |
+| `matmul` | **40** | 60 | 53 | 40 |
+| `floyd` | **71** | 104 | 96 | 74 |
+| `knapsack` | **259** | 269 | 244 | 274 |
+| `lcs` | **387** | 393 | 411 | 376 |
+| `nbody` | **83** | 85 | 76 | 56 |
+| `mandelbrot` | **134** | 131 | 137 | 137 |
+| `spectral` | **110** | 110 | 109 | 109 |
+| `chase` | **572** | 584 | 578 | 568 |
+| `hashtable` | **399** | 432 | 407 | 412 |
 
 </details>
 

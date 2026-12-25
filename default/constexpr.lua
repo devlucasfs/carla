@@ -54,6 +54,9 @@ local Linux, Windows, Darwin, BSD, Solaris, AIX, QNX, Fuchsia, Redox, Haiku, Hur
     "riot",       -- RIOT embedded operating system
     "no_os"       -- No operating system; bare-metal execution
 
+-- Linux with its own libc and dynamic linker. The system calls are the ones of Linux.
+local Android = "android"
+
 local llvm = "llvm"
 
 -- CPU architectures

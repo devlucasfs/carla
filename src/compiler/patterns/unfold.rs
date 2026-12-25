@@ -3,12 +3,12 @@ use crate::compiler::{
     nesting::Context::Common,
     node::Node::{self, Declaration, Declare, Function},
     patterns::{
-        declaration,
+        declaration, generic,
         r#extern::Extern::Variable,
         lambda::{self, Arg, LambdaRunner},
         types::CarlaType,
     },
-    scanner::Token,
+    scanner::{Token, TokenKind::Semi},
     symbols::{Symbol::UnfoldFunction, Symbols},
 };
 
@@ -27,6 +27,12 @@ pub fn work(
             "Expected a declaration after unfold, but was found a context block or EOF".into(),
         );
     };
+
+    // it is declared where it is: its body is only read when something calls it
+    if generic::follows(iterator) {
+        while !matches!(iterator.next(), None | Some(Common(Token { kind: Semi, .. }))) {}
+        return Ok(Node::Nop);
+    }
 
     let declaration = declaration::work(first, syms, iterator);
     let Ok(Declaration(decl)) = &declaration else {

@@ -1,0 +1,45 @@
+..@import("hal");
+int up_part = fn(gpio* p, uint8 duty) {
+    p.*.pwm(duty); delay_ms(5 as uint32);
+    let n := 0; let up := 0;
+    while n < 8000 { if p.*.read() { up++; } n++; }
+    return up / 80;
+}
+void test_pwm = fn(uart* out, int number) {
+    let p := gpio.init(number);
+    p.start_pwm();
+    out.*.print("pwm "); out.*.print(number);
+    @for duty in (0, 64, 128, 255) { out.*.print(" "); out.*.print(up_part(&p, $duty as uint8)); }
+    out.*.println("");
+}
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    -- PWM: how much of the time each pin is up, read in the pin itself
+    @for p in (3, 5, 6, 9, 10, 11) { test_pwm(&out, $p); }
+    -- static pins, and the pull-up
+    pins.d8.input_pullup(); delay_us(10); out.print("pullup "); out.print(pins.d8.read());
+    pins.d8.output(); pins.d8.low(); out.print(" "); out.print(pins.d8.read());
+    pins.d8.toggle(); delay_us(1); out.print(" "); out.println(pins.d8.read());
+    let n := 0; let a := micros();
+    while n < 10000 { pins.d8.high(); pins.d8.low(); n++; }
+    out.print("10000 static pulses us "); out.println(micros() - a);
+    let d := gpio.init(8); n = 0; a = micros();
+    while n < 10000 { d.high(); d.low(); n++; }
+    out.print("10000 object pulses us "); out.println(micros() - a);
+    -- analog
+    let v := gpio.init(14); v.start_analog();
+    a = micros(); let r := v.analog(); let b := micros();
+    out.print("analog in range "); out.print(r >= 0 && r <= ANALOG_MAX); out.print(" us "); out.println(b - a);
+    -- SPI: 64 bytes at 8 MHz
+    let bus := spi.init(10, 8000000 as uint32);
+    let some := .[int32; 16] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    a = micros(); bus.begin(); bus.write(&some as byte*, 64); bus.end(); out.print("spi 64 bytes us "); out.println(micros() - a);
+    out.print("line: "); out.flush();
+    let text := .[byte; 8] { 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte };
+    let size := out.read_line(&text as byte*, 8);
+    out.write(&text as byte*, size as ulong); out.print(" "); out.println(size);
+    out.println("done"); out.flush();
+    0
+}

@@ -10,7 +10,7 @@ use colorize::AnsiColor;
 use crate::terminal::parser::{trick, LARCH, LIBC};
 
 use crate::{
-    cbinds::Runa, compiler::{charsert, codegen::Codegen, modules::{self, Files}, symbols::Symbols}, utils::{
+    cbinds::Runa, compiler::{charsert, modules::{self, Files}, patterns::generic, symbols::Symbols}, utils::{
         compiler_outputs::CompilerOutputs, eva::{Eva, EvaValue}, sys, uuid,
     },
 };
@@ -685,7 +685,7 @@ command_fn!(build(args) {
 
         let nodes = modules::parse(files.clone(), &mut symbols);
 
-        let code = Codegen::new(nodes).generate(&mut symbols, None);
+        let code = generic::program(nodes, &mut symbols);
 
         let temp_file = format!("out.{}.morg", uuid::gen_hex(265));
         let morgana_temp = env::temp_dir().join(temp_file);
@@ -714,6 +714,8 @@ command_fn!(build(args) {
             format!("libc={}", if use_libc { "auto" } else { "off" })
         } else if let Some(m) = &mcu {
             m.clone()
+        } else if build_target.components().any(|c| c.as_os_str().to_string_lossy().starts_with("avr_")) {
+            "arduino".into() // the only board of the Sake for it
         } else {
             "".into()
         };

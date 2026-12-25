@@ -4,7 +4,7 @@ use crate::{
     compiler::scanner::{
         BinOP::{
             Different, Equals, Greater, GreaterEqual, IterConcat, IterConcatEq, Less, LessEqual,
-        }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{
+        }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{Atomic, NoPanic, Panic, Thread, Volatile,
             As, Break, Case, Concept, Const, Constexpr, Continue, Default, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Namespace, Reg, RegOk, Repeat, Return, SetSymbol, Switch, Syscall, Unfold, Using, Var, While,
         }, MathOp::{IntDiv, Minus, Mod, Plus, Slash, Star}, PBB::{Brace, Bracket, Paren}, TokenKind::{
             And, Arrow, Bang, BinaryLiteral, BinaryOperator, BitOperator, Bool, Close, Colon,
@@ -32,6 +32,11 @@ pub enum Keywords {
     Var,
     Return,
     Syscall,
+    Atomic,
+    Thread,
+    Volatile,
+    Panic,
+    NoPanic,
     Defer,
     Extern,
     Export,
@@ -187,6 +192,8 @@ pub struct Scanner {
     line_start: usize,
     tok_start: usize,
     tok_line: isize,
+    /// The start of the line, where the last token is, and its column.
+    last_column: (usize, usize, isize),
     tok_line_start: usize,
 }
 
@@ -216,6 +223,11 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
         "return" => Some(Return),
         "extern" => Some(Extern),
         "syscall!" => Some(Syscall),
+        "atomic!" => Some(Atomic),
+        "thread!" => Some(Thread),
+        "volatile!" => Some(Volatile),
+        "panic!" => Some(Panic),
+        "nopanic!" => Some(NoPanic),
         "set_symbol!" => Some(SetSymbol),
         "extend" => Some(Extend),
         "export" => Some(Export),
@@ -242,6 +254,7 @@ impl Scanner {
         let mut s = Self {
             bytes: scan.into_bytes(),
             line: 1,
+            last_column: (usize::MAX, 0, 0),
             ..std::default::Default::default()
         };
         s.cur_file = intern_file(&path);
@@ -290,7 +303,14 @@ impl Scanner {
     }
 
     fn push(&mut self, tk: TokenKind) {
-        let column = self.column_of(self.tok_line_start, self.tok_start);
+        // what Norn expands is a single line, which can be very long: count from the last token
+        let column = match self.last_column {
+            (line, at, column) if line == self.tok_line_start && at <= self.tok_start => {
+                column + self.column_of(at, self.tok_start) - 1
+            }
+            _ => self.column_of(self.tok_line_start, self.tok_start),
+        };
+        self.last_column = (self.tok_line_start, self.tok_start, column);
         self.tokens.push(Token {
             line: self.tok_line,
             column,

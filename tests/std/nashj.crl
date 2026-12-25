@@ -1,0 +1,116 @@
+-- The same steps as ../nashj/reference.c, which has the nashj of mclibc: `nashj.out` is what that one prints.
+const io := @import("stdio");
+..@import("nashj");
+
+const SLOTS := 200;
+
+uint64 step_of = fn(uint64* seed) {
+    let v := seed.*;
+    v = v ^ .(v << 13); v = v ^ .(v >> 7); v = v ^ .(v << 17);
+    seed.* = v;
+    return v;
+}
+void mix = fn(uint64* sum, uint64 v) { let now := sum.*; sum.* = .(now ^ v) * 1099511628211; }
+
+-- the whole state: the top, the chunks, and the three lists in their order
+void look = fn(nashj* n, uint64* sum) {
+    let base := n->0.* as uint64;
+    mix(sum, n->2.* as uint64); mix(sum, n->4.* as uint64);
+    let at := n->5.*;
+    while at != 0 { let f := at as nashj_node*; mix(sum, f->0.* as uint64 - base); mix(sum, f->1.* as uint64); at = f->2.*; }
+    at = n->6.*;
+    while at != 0 {
+        let u := at as nashj_node*;
+        let h := u->3.*;
+        mix(sum, u->0.* as uint64 - base); mix(sum, u->1.* as uint64); mix(sum, h->0.* as uint64); mix(sum, h->1.* as uint64 - base);
+        at = u->2.*;
+    }
+    at = n->7.*;
+    while at != 0 { let s := at as nashj_node*; mix(sum, 7 as uint64); at = s->2.*; }
+    at = n->3.*;
+    while at != 0 { let c := at as nashj_chunk*; mix(sum, c->1.* as uint64); at = c->0.*; }
+}
+bool fits = fn(nashj* n, ulong bytes) {
+    let total := .(bytes + 15) / 16 * 16;
+    if total <= n.*.room() : return true;
+    let at := n->5.*;
+    while at != 0 { let f := at as nashj_node*; if f->1.* >= total { return true; } at = f->2.*; }
+    return false;
+}
+
+-- what tests/main.cpp of mclibc did: the handle sees where the coalesce took its text
+void first_test = fn() {
+    let small := nashj.start(32 as ulong);
+    let first := small.alloc(16 as ulong); let mem := small.alloc(16 as ulong);
+    let start := first.*.raw() as ulong; let before := mem.*.raw() as ulong;
+    mem_copy(mem.*.raw(), "I love Samar" as byte*, 13 as ulong);
+    small.dump(first);
+    let done := small.coalesce();
+    let now := mem.*.raw() as ulong;
+    io.printf("% % % % %\n", done, .(now != before) as int, .(now == start) as int, small.room(), now as c_strz);
+    small.destroy();
+}
+
+@_start
+int main = fn() {
+    first_test();
+    let seed := 88172645463325252 as uint64;
+    let sum := 14695981039346656037 as uint64;
+    -- the tables of the test are in another nashj: 3 x 200 numbers
+    let own := nashj.start(4800 as ulong);
+    let h := own.alloc(1600 as ulong).*.raw() as ulong*;
+    let sizes := own.alloc(1600 as ulong).*.raw() as ulong*;
+    let tags := own.alloc(1600 as ulong).*.raw() as uint64*;
+
+    let n := nashj.start(30000 as ulong);
+    let live := 0; let bad := 0; let full := 0; let moved := 0;
+    let step := 1;
+    while step <= 40000 {
+        let what := step_of(&seed) % 1000;
+        let k := .(step_of(&seed) % 200) as int;
+        let handle := h[k] as nashj_ref*;
+        let alive := false;
+        if h[k] != 0 { alive = !handle.*.is_freed(); }
+        let done := true;
+        if what < 2 {
+            n.reset();
+            let i := 0; while i < SLOTS { h[i] = 0 as ulong; i++; }
+            live = 0;
+        } else { if what < 20 {
+            let a := &n;
+            if a->5.* != 0 { moved++; }
+            if n.coalesce() != 0 { bad++; }
+        } else { if alive {
+            let p := nashj.makeraw(handle) as uint8*;
+            let i := 0 as ulong;
+            while i < sizes[k] { if p[i] as uint64 != .(tags[k] + i as uint64) & 255 { bad++; } i++; }
+            n.dump(handle);
+            if !handle.*.is_freed() { bad++; }
+            live -= 1;
+        } else {
+            let bytes := .(step_of(&seed) % 400 + 1) as ulong;
+            if step_of(&seed) % 20 == 0 { bytes = bytes * 12; }
+            if !fits(&n, bytes) { full++; done = false; }
+            else {
+                let new := n.alloc(bytes);
+                h[k] = new as ulong; sizes[k] = bytes; tags[k] = step_of(&seed);
+                let p := new.*.raw() as uint8*;
+                if p as ulong % 16 != 0 { bad++; }
+                let i := 0 as ulong;
+                while i < .(bytes + 15) / 16 * 16 { if p[i] != 0 { bad++; } i++; }
+                i = 0 as ulong;
+                while i < bytes { p[i] = .(tags[k] + i as uint64) as uint8; i++; }
+                live++;
+            }
+        } } }
+        if done {
+            look(&n, &sum);
+            if step % 2000 == 0 { io.printf("%: live % top % full % moved % bad % sum %\n", step, live, n.capacity() - n.room(), full, moved, bad, sum); }
+        }
+        step++;
+    }
+    n.destroy();
+    let a := &n;
+    io.printf("end % % %\n", n.capacity(), n.capacity() - n.room(), a->0.* as ulong == 0 && a->3.* == 0 && a->6.* == 0);
+    0
+}

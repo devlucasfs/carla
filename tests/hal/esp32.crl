@@ -1,0 +1,52 @@
+..@import("hal");
+int up_part = fn(gpio* p, uint8 duty) {
+    p.*.pwm(duty); delay_ms(5 as uint32);
+    let n := 0; let up := 0; let a := micros();
+    while micros() - a < 4000 { if p.*.read() { up++; } n++; }
+    return up * 100 / n;
+}
+void test_pwm = fn(uart* out, int number) {
+    let p := gpio.init(number);
+    p.start_pwm();
+    out.*.print("pwm "); out.*.print(number);
+    @for duty in (0, 64, 128, 255) { out.*.print(" "); out.*.print(up_part(&p, $duty as uint8)); }
+    out.*.println("");
+}
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    @for p in (4, 13, 25, 33) { test_pwm(&out, $p); }
+    pins.io27.input_pullup(); delay_us(10); out.print("pullup "); out.print(pins.io27.read());
+    pins.io27.output(); pins.io27.low(); out.print(" "); out.print(pins.io27.read());
+    pins.io27.toggle(); delay_us(1); out.print(" "); out.print(pins.io27.read());
+    let far := gpio.init(32); far.output(); far.high(); delay_us(1); out.print(" "); out.print(far.read()); far.toggle(); delay_us(1); out.print(" "); out.println(far.read());
+    let n := 0; let a := micros();
+    while n < 10000 { pins.io27.high(); pins.io27.low(); n++; }
+    out.print("10000 static pulses us "); out.println(micros() - a);
+    let d := gpio.init(27); n = 0; a = micros();
+    while n < 10000 { d.high(); d.low(); n++; }
+    out.print("10000 object pulses us "); out.println(micros() - a);
+    let v := gpio.init(34); v.start_analog();
+    a = micros(); let r := v.analog(); let b := micros();
+    out.print("analog in range "); out.print(r >= 0 && r <= ANALOG_MAX); out.print(" us "); out.println(b - a);
+    -- what goes out of MOSI comes back
+    let bus := spi.init(5, 20000000 as uint32);
+    esp_rom_gpio_connect_in_signal(23, 64, 0);
+    let some := .[int32; 25] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 };
+    let copy := some;
+    out.print("spi byte "); out.println(bus.swap(165 as uint8));
+    a = micros(); bus.begin(); bus.exchange(&some as byte*, 99); bus.end(); b = micros();
+    n = 0; let bad := 0; while n < 25 { if some[n] != copy[n] { bad++; } n++; }
+    out.print("spi 99 bytes bad "); out.print(bad); out.print(" us "); out.println(b - a);
+    a = micros(); bus.write(&some as byte*, 99); out.print("write us "); out.println(micros() - a);
+    let wire := i2c.init(SDA, SCL, 400);
+    a = micros(); let there := wire.found(80 as uint8); b = micros();
+    out.print("i2c nobody "); out.print(there); out.print(" us "); out.println(b - a);
+    out.print("line: "); out.flush();
+    let text := .[int; 2] { 0, 0 };
+    let size := out.read_line(&text as byte*, 8);
+    out.write(&text as byte*, size as ulong); out.print(" "); out.println(size);
+    out.println("done"); out.flush();
+    0
+}

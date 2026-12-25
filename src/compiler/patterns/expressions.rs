@@ -11,6 +11,7 @@ use crate::{
         iterator::ContextIterator,
         nesting::Context::{self, Block, Common},
         node::Node::{self, Expression, STMTReturnTuple},
+        panic,
         patterns::{
             lambda::Arg,
             namespace,
@@ -21,7 +22,7 @@ use crate::{
             self,
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
-            Keywords::{As, Fn as FnKw, Reg, RegOk, Syscall},
+            Keywords::{As, Atomic, Fn as FnKw, Panic, Reg, RegOk, Syscall, Thread},
             MathOp::{self, Minus},
             PBB::{Brace, Bracket, Paren},
             Token,
@@ -177,6 +178,9 @@ pub enum Expr {
     Call(String, Vec<Expr>, CarlaType),
     CallIndirect(Box<Expr>, Vec<Expr>, CarlaType),
     Syscall(u64, Vec<Expr>, CarlaType),
+    /// `atomic! op(...)` or `thread! op(...)`: the instruction of Morgana, the type in the memory (when it
+    /// has one), the arguments and what it gives.
+    Machine(String, Option<CarlaType>, Vec<Expr>, CarlaType),
     Unary(UnOp, Box<Expr>, CarlaType),
     Binary(BinOp, Box<Expr>, Box<Expr>, CarlaType),
     Cast(Box<Expr>, CarlaType),
@@ -204,6 +208,7 @@ impl Expr {
             | Expr::Call(_, _, t)
             | Expr::CallIndirect(_, _, t)
             | Expr::Syscall(_, _, t)
+            | Expr::Machine(_, _, _, t)
             | Expr::Unary(_, _, t)
             | Expr::Binary(_, _, _, t)
             | Expr::Cast(_, t)
@@ -245,6 +250,18 @@ impl Compiled {
         }
     }
 
+    /// The variable that it is, if it is only that.
+    pub fn variable(&self) -> Option<&str> {
+        let mut expr = self.expr();
+        while let Expr::Cast(inner, _) = expr {
+            expr = inner;
+        }
+        match expr {
+            Expr::Var(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn from_expr(expr: Expr) -> Self {
         if expr.is_const() {
             Compiled::Const(expr)
@@ -280,6 +297,7 @@ pub enum StepOp {
     Call(String, Vec<Operand>),
     CallIndirect(Operand, Vec<Operand>),
     Syscall(u64, Vec<Operand>),
+    Machine(String, Option<CarlaType>, Vec<Operand>),
     Cast(Operand, CarlaType),
     Deref(Operand),
     AddrOfTemp(Operand),
@@ -391,6 +409,10 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
         Expr::Syscall(n, args, t) => {
             let a = lower_all(args, out);
             emit(out, t, StepOp::Syscall(*n, a))
+        }
+        Expr::Machine(op, inside, args, t) => {
+            let a = lower_all(args, out);
+            emit(out, t, StepOp::Machine(op.clone(), inside.clone(), a))
         }
         Expr::Cast(x, t) => {
             let a = lower(x, out);
@@ -943,6 +965,18 @@ fn make_binary(op: BinOp, l: Expr, r: Expr, syms: &Symbols) -> Result<Expr, Stri
                 (l, adapt(r, &t)?)
             }
             _ if has_wide_type(&r) && !has_wide_type(&l) => (adapt(l, &r.ty())?, r),
+            // `.(8 as ulong) * 2`, as with a variable: the one that is only a number gives way
+            _ if is_int_ty(&l.ty()) && is_int_ty(&r.ty()) => {
+                let plain = |e: &Expr| e.ty().to_string() == DEFAULT_INT;
+                match (plain(&l), plain(&r)) {
+                    (false, true) => {
+                        let t = l.ty();
+                        (l, adapt(r, &t)?)
+                    }
+                    (true, false) => (adapt(l, &r.ty())?, r),
+                    _ => (l, r),
+                }
+            }
             _ => (l, r),
         },
     };
@@ -1389,7 +1423,7 @@ fn layout_morgana(m: &MorganaType) -> Result<(i128, i128), String> {
     }
 }
 
-fn layout(t: &CarlaType) -> Result<(i128, i128), String> {
+pub fn layout(t: &CarlaType) -> Result<(i128, i128), String> {
     if t.levels > 0 {
         return Ok((ptr_bytes(), ptr_bytes()));
     }
@@ -1696,7 +1730,7 @@ fn big_literal(v: Big, syms: &Symbols) -> Result<Expr, String> {
 ///   1  number literal that fits in `param` (an integer one into an integer, a float one into a
 ///      float), or `nil` into a pointer
 ///   2  an integer literal into a float; a pointer into the generic pointer (or the generic pointer into a typed one)
-fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
+pub fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
     let got = arg.ty();
 
     if got.to_string() == param.to_string() {
@@ -1754,6 +1788,11 @@ fn overload_cost(ov: &Overload, args: &[Expr]) -> Option<u32> {
     }
 
     Some(total)
+}
+
+/// Is there a function without type parameters that takes these arguments?
+pub fn accepts(syms: &Symbols, name: &str, args: &[Expr]) -> bool {
+    syms.overloads_of(name).iter().any(|o| overload_cost(o, args).is_some())
 }
 
 fn describe_overload(label: &str, ov: &Overload) -> String {
@@ -2241,6 +2280,9 @@ pub fn starts_with(kind: &TokenKind) -> bool {
         kind,
         Identifier(_)
             | Keyword(Syscall)
+            | Keyword(Atomic)
+            | Keyword(Thread)
+            | Keyword(Panic)
             | Keyword(Reg)
             | Keyword(RegOk)
             | Keyword(FnKw)
@@ -2468,6 +2510,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn prefix(&mut self, token: &Token) -> Result<Expr, String> {
         match &token.kind {
             Keyword(Syscall) => self.syscall(),
+            Keyword(Atomic) => self.atomic(),
+            Keyword(Thread) => self.thread(),
+            Keyword(Panic) => self.panic(token),
             Keyword(Reg) => self.reg(false),
             Keyword(RegOk) => self.reg(true),
 
@@ -2606,6 +2651,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
 
         let (name, label) = self.resolve_name(id)?;
+        if let Some(found) = crate::compiler::patterns::generic::address(&name, &label, self.it, self.syms) {
+            let (symbol, ret) = found?;
+            check_fn_ref_target(&label, &ret)?;
+            return Ok(Expr::Pointer(symbol, builtin(self.syms, DEFAULT_FN_REF)?));
+        }
         let Some(sym) = self.syms.lookup(&name) else {
             return Err(format!("unknown symbol: '{label}'"));
         };
@@ -2649,6 +2699,11 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn fn_ref_to(&self, label: &str, name: &str) -> Result<Expr, String> {
+        if self.syms.generics_of(name).is_some() && self.syms.overloads_of(name).is_empty() {
+            return Err(format!(
+                "can't take `::{label}`: it has type parameters, so it is many functions (e.g. `::{label}<int>` is one)"
+            ));
+        }
         let overloads = self.syms.overloads_of(name);
         let name = match overloads.len() {
             0 => name.to_string(),
@@ -2747,6 +2802,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             if crate::compiler::builtin::ty(id).is_some() {
                 return Err(format!("`{id}(...)` is a type, not a value (use it where a type goes)"));
             }
+        }
+
+        if self.syms.type_var(id).is_some() {
+            let owner = types::parse_path(token, self.syms, self.it)?;
+            return self.type_call(owner);
         }
 
         if let Some(owner) = self.extension_owner_of(id) {
@@ -2919,63 +2979,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
 
-        if self.syms.get_concept(&owner.to_string()).is_some() {
-            let vtable_fn = format!("__vtable_{}_{}", owner.to_string(), member);
-            return Ok(Expr::CallIndirect(
-                Box::new(Expr::Var(vtable_fn, CarlaType::untyped_ptr())),
-                args,
-                ret,
-            ));
-        }
         Ok(Expr::Call(full, args, ret))
     }
 
     fn call(&mut self, name: &str, label: &str, ret: CarlaType) -> Result<Expr, String> {
         let args = self.arguments(label)?;
-        if let Some(cf) = self.syms.get_concept_fn(name).cloned() {
-            if args.len() != cf.params.len() {
-                return Err(format!(
-                    "`{label}` expects {} arguments, got {}",
-                    cf.params.len(),
-                    args.len()
-                ));
-            }
-            let mut bound: std::collections::HashMap<String, CarlaType> =
-                std::collections::HashMap::new();
-            let mut call_args = Vec::new();
-            for (arg, param) in args.iter().zip(cf.params.iter()) {
-                let arg_ty = arg.ty();
-                if is_float_ty(&arg_ty) {
-                    return Err(format!(
-                        "`{label}`: a parameter with a concept can't receive a `{}` yet",
-                        arg_ty.to_string()
-                    ));
-                }
-                if let Some(tv) = &param.type_var {
-                    if let Some(prev) = bound.get(tv) {
-                        if prev.to_string() != arg_ty.to_string() {
-                            return Err(format!(
-                                "Type mismatch for `{tv}` in `{label}`: expected `{}`, got `{}`",
-                                prev.to_string(),
-                                arg_ty.to_string()
-                            ));
-                        }
-                    } else {
-                        bound.insert(tv.clone(), arg_ty.clone());
-                    }
-                }
-                call_args.push(arg.clone());
-                if let Some(concept) = &param.concept {
-                    self.syms.check_concept(concept, &arg_ty)?;
-                    if let Some(cdef) = self.syms.get_concept(concept) {
-                        for (method, _) in &cdef.required_methods {
-                            let fn_sym = abi::extension_symbol(&arg_ty, method);
-                            call_args.push(Expr::Pointer(fn_sym, CarlaType::untyped_ptr()));
-                        }
-                    }
-                }
-            }
-            return Ok(Expr::Call(name.to_string(), call_args, ret));
+        if let Some(call) = crate::compiler::patterns::generic::call(name, label, &args, self.syms) {
+            return call;
         }
         let (name, ret, args) = pick_overload(self.syms, name, label, ret, args)?;
         let args = pack_variadic(self.syms, &name, args)?;
@@ -2983,6 +2993,15 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn arguments(&mut self, id: &str) -> Result<Vec<Expr>, String> {
+        let (args, name) = self.arguments_and_name(id)?;
+        match name {
+            Some(name) => Err(format!("`{id}` doesn't take a `.{name}`")),
+            None => Ok(args),
+        }
+    }
+
+    /// The arguments of a call and, if the last one is a dot and a name (`.monotonic`), that name.
+    fn arguments_and_name(&mut self, id: &str) -> Result<(Vec<Expr>, Option<String>), String> {
         let err = format!("Invalid {id} call");
         let Some(Block(Paren, ctx)) = self.it.next() else {
             return Err(err);
@@ -2991,6 +3010,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut args = vec![];
         let mut sub = ContextIterator::new(ctx.as_slice(), 0);
         while sub.remaining() > 0 {
+            if let [Common(dot), Common(name), rest @ ..] = &ctx.as_slice()[sub.position()..] {
+                if let (Dot, Identifier(name)) = (&dot.kind, &name.kind) {
+                    if !rest.is_empty() {
+                        return Err(format!("`.{name}` has to be the last argument of `{id}`"));
+                    }
+                    return Ok((args, Some(name.clone())));
+                }
+            }
             args.push(Parser::new(self.syms, &mut sub).expr(0)?);
             match sub.next() {
                 None => break,
@@ -2998,7 +3025,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 _ => return Err(err),
             }
         }
-        Ok(args)
+        Ok((args, None))
     }
 
     /// `reg[...]` / `reg_ok[...]`, see the `reg` module.
@@ -3068,6 +3095,118 @@ impl<'a, 'c> Parser<'a, 'c> {
         let args = self.arguments(&format!("syscall {n:#x}"))?;
         let ret = builtin(self.syms, DEFAULT_SYSCALL_RET)?;
         Ok(Expr::Syscall(n, args, ret))
+    }
+
+    fn operation(&mut self, of: &str) -> Result<String, String> {
+        match self.next_token().map(|tk| &tk.kind) {
+            Some(Identifier(op)) => Ok(op.clone()),
+            _ => Err(format!("Expected the name of an operation after `{of}` (e.g. `{of} {}(...)`)", if of == "atomic!" { "add" } else { "start" })),
+        }
+    }
+
+    /// `atomic! add(p, v)`: the other threads never see it half done. `p` points to an integer of up to
+    /// 64 bits or to a pointer, and what was there comes back (except in `store`, `fence` and `pause`).
+    /// The last argument can be the order of the memory around it, `.seq_cst` if there is none.
+    fn atomic(&mut self) -> Result<Expr, String> {
+        let op = self.operation("atomic!")?;
+        let label = format!("atomic! {op}");
+        let count = match op.as_str() {
+            "fence" | "pause" => 0,
+            "load" => 1,
+            "store" | "swap" | "add" | "sub" | "and" | "or" | "xor" => 2,
+            "cas" => 3,
+            _ => {
+                return Err(format!(
+                    "there is no `{label}`: it can be load, store, swap, add, sub, and, or, xor, cas, fence or pause"
+                ))
+            }
+        };
+        let (args, order) = self.arguments_and_name(&label)?;
+        let machine = match order {
+            None => format!("atomic {op}"),
+            Some(order) => {
+                let orders: &[&str] = match op.as_str() {
+                    "pause" => &[],
+                    "fence" => &["acquire", "release", "acq_rel", "seq_cst"],
+                    "load" => &["monotonic", "acquire", "seq_cst"],
+                    "store" => &["monotonic", "release", "seq_cst"],
+                    _ => &["monotonic", "acquire", "release", "acq_rel", "seq_cst"],
+                };
+                if orders.is_empty() {
+                    return Err(format!("`{label}` has no order, got `.{order}`"));
+                }
+                if !orders.contains(&order.as_str()) {
+                    return Err(format!("`{label}` can't be `.{order}`: it can be .{}", orders.join(", .")));
+                }
+                format!("atomic {op} {order}")
+            }
+        };
+        if args.len() != count {
+            return Err(format!("`{label}` expects {count} arguments, got {}", args.len()));
+        }
+        let void = builtin(self.syms, "void")?;
+        if count == 0 {
+            return Ok(Expr::Machine(machine, None, vec![], void));
+        }
+
+        let inside = make_deref(args[0].clone())
+            .map_err(|_| format!("`{label}` expects a pointer to the value, got `{}`", args[0].ty().to_string()))?
+            .ty();
+        if !(is_ptr(&inside) || matches!(inside.to_morgana(), MorganaType::Integer(..=64) | MorganaType::UInteger(..=64))) {
+            return Err(format!(
+                "`{label}` works on an integer of up to 64 bits or on a pointer, not on `{}`",
+                inside.to_string()
+            ));
+        }
+        let mut args = args.into_iter();
+        let mut all = vec![args.next().unwrap()];
+        for a in args {
+            all.push(adapt(a, &inside).map_err(|e| format!("`{label}`: {e}"))?);
+        }
+        let ret = if op == "store" { void } else { inside.clone() };
+        Ok(Expr::Machine(machine, Some(inside), all, ret))
+    }
+
+    /// `panic!("text")`: the program ends here, unless a `nopanic!` function is on the way.
+    fn panic(&mut self, token: &Token) -> Result<Expr, String> {
+        let mut args = self.arguments("panic!")?;
+        if args.len() != 1 {
+            return Err("`panic!` expects one text, that says why".into());
+        }
+        let text = builtin(self.syms, DEFAULT_CSTRZ)?;
+        let why = args.remove(0);
+        if why.ty().to_string() != text.to_string() {
+            return Err(format!("`panic!` expects a `c_strz`, got `{}`", why.ty().to_string()));
+        }
+
+        let path = std::path::Path::new(scanner::file_path(token.file));
+        let short = match std::env::current_dir().ok().and_then(|d| path.strip_prefix(d).ok()) {
+            Some(inside) => inside.to_path_buf(),
+            // of a library, only the name: where it's installed is nobody's business
+            None if path.is_absolute() => path.file_name().unwrap_or_default().into(),
+            None => path.to_path_buf(),
+        };
+        let place = format!("{}:{}:{}", short.display(), token.line, token.column);
+        let void = builtin(self.syms, "void")?;
+        Ok(Expr::Machine(panic::RAISE.into(), None, vec![why, Expr::String(place, text)], void))
+    }
+
+    /// `thread! start(function, argument, top of the stack, flags, address of the id)` and
+    /// `thread! end(stack, size)`: only on Linux, and for the library `threads`.
+    fn thread(&mut self) -> Result<Expr, String> {
+        let op = self.operation("thread!")?;
+        let label = format!("thread! {op}");
+        let (count, ret) = match op.as_str() {
+            "start" => (5, DEFAULT_SYSCALL_RET),
+            "end" => (2, "void"),
+            _ => return Err(format!("there is no `{label}`: it can be start or end")),
+        };
+        let args = self.arguments(&label)?;
+        if args.len() != count {
+            return Err(format!("`{label}` expects {count} arguments, got {}", args.len()));
+        }
+        let ret = builtin(self.syms, ret)?;
+        Ok(Expr::Machine(label.replace('!', ""), None, args, ret))
     }
 }
 
@@ -3219,7 +3358,7 @@ pub fn parse_place(
 /// Calls run again when a place is read AND written (`p[f()] += 1`), so they're refused there.
 fn has_side_effects(e: &Expr) -> bool {
     match e {
-        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) => true,
+        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) => true,
         Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => {
             has_side_effects(x)
         }

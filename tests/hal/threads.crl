@@ -1,0 +1,48 @@
+-- Threads in the ESP32: the two cores, with everything of `threads`. It prints the same every second, and the free
+-- memory, which has to stay the same.
+..@import("hal");
+..@import("threads");
+
+extern uint32 esp_get_free_heap_size = fn();
+CHANNEL(numbers, int)
+using shared = |int, int, mutex, numbers, countdown, int|;
+
+void adds = fn(shared* s) { let n := s->0; let i := 0; while i < 20000 { let _a := atomic! add(n, 1); i++; } }
+void locks = fn(shared* s) { let m := s->2; let i := 0; while i < 5000 { m.*.lock(); s->1.* += 1; m.*.unlock(); i++; } }
+void makes = fn(shared* s) { let c := s->3; let i := 1; while i <= 200 { let _r := c.*.send(i); i++; } }
+void part = fn(shared* s, int from, int to) { let _a := atomic! add(s->5, to - from); }
+void job = fn(int* n) { let _a := atomic! add(n, 1); }
+void leaves = fn(shared* s) { let left := s->4; left.*.done(); }
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    let place := room_for(256) as shared*; let t := room_for(64) as thread*;
+    let round := 0;
+    while true {
+        round++;
+        place->0.* = 0; place->1.* = 0; place->2.* = mutex.init(); place->3.* = numbers.init(4); place->4.* = countdown.init(); place->5.* = 0;
+        @for f in (adds, locks) {
+            for let i : 0..3 { let at := t + i; at.* = thread.start(::$f, place); }
+            for let j : 0..3 { let at := t + j; at.*.join(); }
+        }
+        let c := place->3; let sum := 0;
+        for let i : 0..2 { let at := t + i; at.* = thread.start(::makes, place); }
+        for let k : 0..400 { if let n, ok := c.*.receive(); ok { sum += n; } }
+        for let j : 0..2 { let at := t + j; at.*.join(); }
+        c.*.close(); let more := c.*.send(1); c.*.deinit();
+        parallel(1000, ::part, place);
+        let w := workers.init(2); let n := 0;
+        for let k : 0..300 { w.run(::job, &n); }
+        w.wait(); w.deinit();
+        let left := place->4; left.*.add(30);
+        for let k : 0..30 { let d := thread.start(::leaves, place, 4096); d.detach(); if k % 5 == 4 { thread_yield(); thread_yield(); } }
+        left.*.wait();
+        out.print("threads "); out.print(place->0.*); out.print(" "); out.print(place->1.*); out.print(" "); out.print(sum); out.print(" ");
+        out.print(more); out.print(" "); out.print(place->5.*); out.print(" "); out.print(n); out.println(" done");
+        out.print("round "); out.print(round); out.print(" ms "); out.print(millis()); out.print(" free "); out.println(esp_get_free_heap_size());
+        delay_ms(1000 as uint32);
+    }
+    0
+}

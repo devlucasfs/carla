@@ -1,17 +1,17 @@
 use crate::compiler::{
     iterator::ContextIterator,
-    nesting::Context::{Block, Common},
+    nesting::Context::{self, Block, Common},
     node::Node,
-    patterns::types::CarlaType,
+    patterns::{generic, types::{self, CarlaType}},
     scanner::{
         PBB::Paren,
         Token,
-        TokenKind::{And, Dot, DoubleColon, Identifier, Semi, Sign},
+        TokenKind::{And, Comma, Dot, DoubleColon, Identifier, Semi, Sign},
     },
-    symbols::{ConceptDef, Symbol, Symbols},
+    symbols::{ConceptDef, Requirement, Symbols},
 };
 
-/// `concept Stringify = T :: x where T.string && T.get_ptr;`
+/// `concept Stringify = T where (string) T.to_string && (bool) T.equals(T);`
 pub fn work(
     _: &Token,
     syms: &mut Symbols,
@@ -50,70 +50,80 @@ pub fn work(
         _ => return Err("Expected `where` in concept definition".into()),
     }
 
-    let mut required_methods = Vec::new();
+    // `T` is also a type here: `(bool) T.equals(T)`
+    let before = syms.set_type_vars(vec![(type_var.clone(), generic::placeholder(type_var))]);
+    let required_methods = requirements(type_var, syms, it);
+    syms.set_type_vars(before);
+
+    syms.define_concept(ConceptDef {
+        name: name.clone(),
+        var: type_var.clone(),
+        required_methods: required_methods?,
+    });
+    Ok(Node::Nop)
+}
+
+/// `(ret) T.name && (ret) T.name(args);`
+fn requirements(
+    type_var: &str,
+    syms: &mut Symbols,
+    it: &mut ContextIterator<'_>,
+) -> Result<Vec<Requirement>, String> {
+    let mut required = Vec::new();
     loop {
-        let Some(Block(Paren, ret_ctx)) = it.next() else {
+        let Some(Block(Paren, ret)) = it.next() else {
             return Err(format!(
                 "Expected `(<return_type>)` before `{type_var}.<method>` in concept `where` clause"
             ));
         };
-        let mut ret_it = ContextIterator::new(ret_ctx.as_slice(), 0);
-        let ret_ty = match ret_it.next() {
-            Some(Common(tk)) => match &tk.kind {
-                Identifier(ret_name) => CarlaType::from(ret_name.clone(), syms),
-                _ => return Err("Expected return type name inside `(...)` in concept `where` clause".into()),
-            },
-            _ => return Err("Expected return type inside `(...)` in concept `where` clause".into()),
+        let [ret] = &type_list(ret, syms)?[..] else {
+            return Err("Expected one return type inside `(...)` in concept `where` clause".into());
         };
 
         match it.next() {
             Some(Common(tk)) if matches!(tk.kind, Identifier(ref tv) if tv == type_var) => {}
             _ => return Err(format!("Expected `{type_var}` in concept `where` clause")),
         }
-
         match it.next() {
             Some(Common(tk)) if tk.kind == Dot => {}
             _ => return Err(format!("Expected `.` after `{type_var}` in concept `where` clause")),
         }
-
-        let Some(Common(method_tk)) = it.next() else {
+        let Some(Common(Token { kind: Identifier(name), .. })) = it.next() else {
             return Err("Expected method name after `.` in concept `where` clause".into());
         };
-        let Identifier(method) = &method_tk.kind else {
-            return Err("Expected method name after `.` in concept `where` clause".into());
-        };
-        required_methods.push((method.clone(), ret_ty));
 
-        match it.peek() {
-            Some(Common(tk)) if tk.kind == And => {
+        let args = match it.peek() {
+            Some(Block(Paren, args)) => {
                 it.next();
+                Some(type_list(args, syms)?)
             }
-            Some(Common(tk)) if tk.kind == Semi => {
-                it.next();
-                break;
-            }
+            _ => None,
+        };
+        required.push(Requirement { name: name.clone(), ret: ret.clone(), args });
+
+        match it.next() {
+            Some(Common(tk)) if tk.kind == And => {}
+            Some(Common(tk)) if tk.kind == Semi => return Ok(required),
             _ => return Err("Expected `&&` or `;` in concept `where` clause".into()),
         }
     }
+}
 
-    syms.define_concept(ConceptDef {
-        name: name.clone(),
-        required_methods: required_methods.clone(),
-    });
-
-    syms.push(
-        name,
-        Symbol::BType(crate::morgana::MorganaType::Ptr),
-    );
-    if let Some(concept_ty) = CarlaType::named(name, syms) {
-        for (method, ret_ty) in &required_methods {
-            let full = crate::compiler::abi::extension_symbol(&concept_ty, method);
-            syms.push(
-                &full,
-                Symbol::ExternFunction(Box::new(ret_ty.clone()), vec![]),
-            );
+/// The types of a `(int, T*)`.
+fn type_list(body: &[Context], syms: &mut Symbols) -> Result<Vec<CarlaType>, String> {
+    let mut it = ContextIterator::new(body, 0);
+    let mut out = vec![];
+    while let Some(first) = it.next() {
+        let Common(first) = first else {
+            return Err("Expected a type in concept `where` clause".into());
+        };
+        let Node::InternalType(ty) = types::work(first, syms, &mut it)? else { unreachable!() };
+        out.push(ty);
+        match it.next() {
+            None => break,
+            Some(Common(tk)) if tk.kind == Comma => {}
+            _ => return Err("Expected `,` between types in concept `where` clause".into()),
         }
     }
-
-    Ok(Node::Nop)
+    Ok(out)
 }

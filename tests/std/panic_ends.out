@@ -1,0 +1,3 @@
+1
+hook: too big (src/main.crl:5:32)
+panic at src/main.crl:5:32: too big

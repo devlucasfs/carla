@@ -1,0 +1,25 @@
+..@import("hal");
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    @for |p, duty| in (|0, 64|, |7, 128|, |17, 200|, |23, 255|, |8, 1|, |11, 2|) { let p$p := gpio.init($p); p$p.start_pwm(); p$p.pwm($duty as uint8); }
+    pins.pb12.input_pullup(); out.print("pullup "); out.print(pins.pb12.read());
+    pins.pc13.output(); pins.pc13.low(); out.print(" "); out.print(pins.pc13.read()); pins.pc13.toggle(); out.print(" "); out.print(pins.pc13.read());
+    let far := gpio.init(31); far.output(); far.high(); out.print(" "); out.print(far.read()); far.toggle(); out.print(" "); out.println(far.read());
+    let v := gpio.init(1); v.start_analog(); out.print("analog "); out.print(v.analog());
+    let w := gpio.init(16); w.start_analog(); out.print(" "); out.println(w.analog());
+    let bus := spi.init(4, 18000000 as uint32);
+    let some := .[int; 4] { 1, -2, 300, 0x7ABBCCDD };
+    let copy := some;
+    bus.begin(); bus.exchange(&some as byte*, 16); bus.write(&some as byte*, 16); bus.end();
+    let bad := 0; let n := 0; while n < 4 { if some[n] != copy[n] { bad++; } n++; }
+    out.print("spi "); out.print(bus.swap(165 as uint8)); out.print(" bad "); out.println(bad);
+    let wire := i2c.init(SDA, SCL, 400); out.print("i2c "); out.println(wire.found(80 as uint8));
+    out.print("line: "); out.flush();
+    let text := .[int; 2] { 0, 0 };
+    let size := out.read_line(&text as byte*, 8);
+    out.write(&text as byte*, size as ulong); out.print(" "); out.println(size);
+    out.println("done"); out.flush();
+    0
+}

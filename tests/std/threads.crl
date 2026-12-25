@@ -1,0 +1,116 @@
+const io := @import("stdio");
+..@import("threads");
+..@import("clock");
+
+CHANNEL(numbers, int)
+
+-- 4 threads and one number: with `atomic!`, with a mutex
+using shared = |int, int, mutex, signal, int, rwlock, semaphore, countdown, once, numbers|;
+void adds = fn(shared* s) { let n := s->0; let i := 0; while i < 50000 { let _a := atomic! add(n, 1); i++; } }
+void locks = fn(shared* s) { let m := s->2; let i := 0; while i < 50000 { m.*.lock(); s->1.* += 1; m.*.unlock(); i++; } }
+void spins = fn(shared* s) {                                    -- with `cas`: the biggest of all
+    let n := s->0; let i := 0;
+    while i < 20000 { let was := atomic! load(n); while atomic! cas(n, was, was + 2) != was { was = atomic! load(n); } i++; }
+}
+
+-- two that take turns, with a signal
+void pong = fn(shared* s) {
+    let m := s->2; let c := s->3; let i := 0;
+    while i < 200 { m.*.lock(); while s->4.* % 2 == 0 { c.*.wait(m); } s->4.* += 1; c.*.all(); m.*.unlock(); i++; }
+}
+
+void reads = fn(shared* s) {
+    let l := s->5; let bad := s->4; let i := 0;
+    while i < 2000 { l.*.read(); if s->0.* != s->1.* { let _b := atomic! add(bad, 1); } l.*.done_reading(); i++; }
+}
+void writes = fn(shared* s) {
+    let l := s->5; let i := 0;
+    while i < 2000 { l.*.write(); s->0.* += 1; s->1.* += 1; l.*.done_writing(); i++; }
+}
+
+-- never more than 2 inside
+void two = fn(shared* s) {
+    let k := s->6; let now := s->0; let most := s->1; let i := 0;
+    while i < 300 {
+        k.*.take();
+        let n := atomic! add(now, 1) + 1;
+        if n > 2 { let _m := atomic! add(most, 1); }
+        thread_yield();
+        let _d := atomic! sub(now, 1);
+        k.*.give();
+        i++;
+    }
+    let left := s->7; left.*.done();
+}
+
+void hello = fn() { io.println("once"); }
+void calls = fn(shared* s) { let o := s->8; o.*.run(::hello); }
+
+void makes = fn(shared* s) { let c := s->9; let i := 1; while i <= 5000 { let _r := c.*.send(i); i++; } }
+void takes = fn(shared* s) {
+    let c := s->9; let sum := s->0; let count := s->1; let going := true;
+    while going { if let n, ok := c.*.receive(); ok { let _a := atomic! add(sum, n); let _b := atomic! add(count, 1); } else { going = false; } }
+}
+
+void square_part = fn(int* v, int from, int to) { let i := from; while i < to { v[i] = i * i; i++; } }
+void job = fn(int* n) { let _a := atomic! add(n, 1); }
+void leaves = fn(int* n) { sleep_ms(1); let _a := atomic! add(n, 1); }
+
+@_start
+int main = fn() {
+    let place := alloc(4096 as ulong) as shared*;
+    let t := alloc(256 as ulong) as thread*;
+    place->2.* = mutex.init(); place->3.* = signal.init(); place->5.* = rwlock.init(); place->6.* = semaphore.init(2);
+    place->7.* = countdown.init(); place->8.* = once.init(); place->9.* = numbers.init(8);
+    @for f in (adds, locks, spins) {
+        for let i : 0..4 { let at := t + i; at.* = thread.start(::$f, place); }
+        for let j : 0..4 { let at := t + j; at.*.join(); }
+        io.printf("% %\n", place->0.*, place->1.*);
+    }
+
+    let p := thread.start(::pong, place); let m := place->2; let c := place->3; let i := 0;
+    while i < 200 { m.*.lock(); while place->4.* % 2 == 1 { c.*.wait(m); } place->4.* += 1; c.*.all(); m.*.unlock(); i++; }
+    p.join();
+    m.*.lock();
+    let start := clock.now(); let woke := c.*.wait_ms(m, 30); let took := start.elapsed_ms();
+    io.printf("% % % % %\n", place->4.*, woke, took >= 25 && took < 2000, m.*.try_lock(), p.ok());
+    m.*.unlock(); io.printf("%\n", m.*.try_lock()); m.*.unlock();
+
+    place->0.* = 0; place->1.* = 0; place->4.* = 0;
+    @for |k, f| in (|0, reads|, |1, writes|, |2, reads|, |3, writes|) { let at$k := t + $k; at$k.* = thread.start(::$f, place); }
+    for let j : 0..4 { let at := t + j; at.*.join(); }
+    io.printf("% % %\n", place->0.*, place->1.*, place->4.*);
+
+    place->0.* = 0; place->1.* = 0;
+    let left := place->7; left.*.add(4);
+    for let k : 0..4 { let one := thread.start(::two, place); one.detach(); }
+    left.*.wait();
+    io.printf("% %\n", place->0.*, place->1.*);
+    for let k : 0..4 { let at := t + k; at.* = thread.start(::calls, place); }
+    for let j : 0..4 { let at := t + j; at.*.join(); }
+
+    -- 2 that send 1..5000, 2 that receive
+    @for |k, f| in (|0, makes|, |1, makes|, |2, takes|, |3, takes|) { let of$k := t + $k; of$k.* = thread.start(::$f, place); }
+    for let j : 0..2 { let at := t + j; at.*.join(); }
+    let line := place->9; line.*.close();
+    for let j : 2..4 { let at := t + j; at.*.join(); }
+    io.printf("% % % %\n", place->0.*, place->1.*, line.*.size(), line.*.send(1));
+    line.*.deinit();
+
+    let v := alloc(80000 as ulong) as int*; let bad := 0;
+    parallel(10000, ::square_part, v);
+    for let k : 0..10000 { if v[k] != k * k { bad++; } }
+    let w := workers.init(3); let n := 0;
+    for let k : 0..1000 { w.run(::job, &n); }
+    w.wait(); io.printf("% % %", bad, n, w.count());
+    for let k : 0..50 { w.run(::job, &n); }
+    w.deinit(); io.printf(" %\n", n);
+
+    -- threads that nobody waits for, and many one after the other: the memory comes back
+    n = 0;
+    for let k : 0..100 { let d := thread.start(::leaves, &n, 65536); d.detach(); }
+    while atomic! load(&n) < 100 { sleep_ms(1); }
+    for let k : 0..500 { let d := thread.start(::job, &n, 65536); d.join(); d.join(); }
+    io.printf("% % %\n", n, cores() >= 1, thread_id() != 0);
+    0
+}

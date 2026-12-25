@@ -1,0 +1,33 @@
+-- Functions with the names of others in the ROM of the ESP32, in newlib or in the IDF: the program has to
+-- call its own. The last line is an error of nashj, on purpose.
+const io := @import("stdio");
+..@import("nashj");
+..@import("arena");
+
+-- names of the ROM, of newlib and of the IDF
+@for name in (uart_flush, abs, strcmp, ets_printf, gpio_config, malloc, esp_restart, puts, open, close, rand, toupper, esp_log_write)
+{   int $name = fn(int x) { if x > 1000 { return $name(x - 1); } x + 1 } }
+
+void out = fn(c_strz s, int n) { let i := 0; while i < 2 { write(1, s as byte*, n as uint); i++; } }
+
+@_start
+int main = fn() {
+    let sum := 0;
+    @for name in (uart_flush, abs, strcmp, ets_printf, gpio_config, malloc, esp_restart, puts, open, close, rand, toupper, esp_log_write)
+    {   sum += $name(1003); }
+    io.printf("names %\n", sum);
+    out("write ok\n", 9);
+    let a := arena.init(256 as ulong); let p := a.take(40 as ulong); p[3] = 7 as byte;
+    let q := a.take(40 as ulong); mem_copy(q, p, 40 as ulong); io.printf("copy %\n", q[3]);
+    a.deinit();
+    let n := nashj.start(1024 as ulong);
+    let x := n.alloc(100 as ulong); let y := n.alloc(10 as ulong); let z := n.alloc(16 as ulong);
+    let w := z.*.raw(); w[0] = 42 as byte;
+    n.dump(y);
+    io.printf("% % % %\n", x.*.is_freed(), y.*.is_freed(), n.room(), n.coalesce());
+    let v := z.*.raw();
+    io.printf("% % %\n", v[0], .(w as ulong) - .(v as ulong), n.room());
+    io.println("now an error:");
+    n.dump(y);
+    0
+}

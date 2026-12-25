@@ -1,0 +1,65 @@
+-- How far an `atomic!` of the Uno goes. Against an interrupt it's atomic; in a register that the hardware
+-- changes, only the ones that are one instruction (`sbi`, `cbi`) are.
+--
+-- TICKS is where the interrupt of the timer 0 counts: `avr-nm avr.elf | grep __carla_avr_count`, less 0x800000.
+..@import("hal");
+const TICKS := 0x116;
+
+void plain_adds  = fn(uint32* p, int n) volatile! { let i := 0; while i < n { p.* += 1; i++; } }
+void atomic_adds = fn(uint32* p, int n) { let i := 0; while i < n { let _a := atomic! add(p, 1); i++; } }
+
+-- The interrupt and this add to the same number for 2 s. The timer 1 has the same clock: 16 of its ticks
+-- are one interrupt, so it knows how much there should be
+void against_interrupt = fn(uart* out, bool atomic) {
+    let p := TICKS as uint32*; let low := 0x84 as uint8*; let high := 0x85 as uint8*; let mine := 0 as uint32;
+    let ticks := 0; let before := 0 as uint32;
+    volatile! { high.* = 0; low.* = 0; } before = atomic! load(p);
+    while ticks < 31250 && ticks >= 0 {
+        if atomic { atomic_adds(p, 200); } else { plain_adds(p, 200); }
+        mine += 200 as uint32;
+        volatile! { let l := low.*; let h := high.*; ticks = .(h as int) * 256 + .(l as int); }
+    }
+    let after := atomic! load(p); let want := .(ticks as uint16 / 16) as uint32;
+    out.*.print("interrupts "); out.*.print(want); out.*.print(" counted "); out.*.println(.(after - before - mine) as int32);
+}
+
+-- Adding 0 to a number changes nothing... unless it's a timer, that went on between the read and the write
+int timer_after = fn(uint8* p) {
+    let t := 0xB2 as uint8*; let i := 0; volatile! { t.* = 0; }
+    while i < 8 { let _a := atomic! add(p, 0); i++; }
+    let v := 0 as uint8; volatile! { v = t.*; }
+    v as int
+}
+
+-- The flags of the timer 2: writing a 1 turns that one off. With all of them on, turn off only the first
+void flags_on = fn() volatile! {
+    let f := 0x37 as uint8*; let control := 0xB1 as uint8*;
+    control.* = 1; f.* = 7; while f.* != 7 {} control.* = 0;
+}
+uint8 flags = fn() volatile! { let f := 0x37 as uint8*; f.* }
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32); let ram := 0 as uint8;
+    volatile! {
+        let a1 := 0x80 as uint8*; let b1 := 0x81 as uint8*; a1.* = 0; b1.* = 5;       -- timer 1: clock / 1024
+        let a2 := 0xB0 as uint8*; let b2 := 0xB1 as uint8*; a2.* = 0; b2.* = 2;       -- timer 2: clock / 8
+    }
+    out.print("+= :     "); against_interrupt(&out, false);
+    out.print("atomic!: "); against_interrupt(&out, true);
+    out.flush();
+
+    let turn := 0;
+    while turn < 3 {
+        out.print("timer, atomic! in the RAM: "); out.flush(); delay_ms(2 as uint32); out.print(timer_after(&ram));
+        out.print(", in the timer: "); out.flush(); delay_ms(2 as uint32); out.println(timer_after(0xB2 as uint8*));
+        turn++;
+    }
+
+    let any := 0x37 as uint8*; let one := 1 as uint8;
+    flags_on(); out.print("flags "); out.print(flags()); let _a := atomic! or(any, one + ram); out.print(", or with cli: "); out.println(flags());
+    flags_on(); out.print("flags "); out.print(flags()); let _b := atomic! or(0x37 as uint8*, 1); out.print(", or with sbi: "); out.println(flags());
+    out.println("done");
+    0
+}

@@ -141,7 +141,8 @@ pub fn declare(syms: &mut Symbols, name: &str, ty: &CarlaType) -> Result<String,
     let full = name.to_string();
 
     if let Some(known) = syms.lookup(&full) {
-        if !matches!(known, Symbol::UnfoldFunction(..)) {
+        let outside = syms.is_local() && !syms.is_local_name(&full); // see `declaration::release`
+        if !outside && !matches!(known, Symbol::UnfoldFunction(..)) {
             return Err(format!("{name} is already known"));
         }
         syms.erase(&full);

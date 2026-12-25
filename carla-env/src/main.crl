@@ -54,7 +54,7 @@ int main = fn() {
 
     show("zero", &empty);
 
-    load("{\"name\": \"Lucas\", \"age\": 14, \"height\": 1.75, \"user_id\": 7, \"address\": {\"street\": \"Main St\", \"number\": 12}}");
+    load("{\"name\": \"Lucas\", \"age\": 17, \"height\": 1.75, \"user_id\": 7, \"address\": {\"street\": \"Main St\", \"number\": 12}}");
     load("{\"name\": \"Lucas\", \"age\": 300}");
     0
 }

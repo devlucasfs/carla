@@ -1,0 +1,27 @@
+const io := @import("stdio");
+..@import("math");
+..@import("memory");
+
+const SIZE := 7;
+int raw = fn(int a) { a * 2 }
+int n = fn() { 5 }
+int total = fn(int a) { a + 1 }
+-- a variable or an argument with the name of a function, of here or of a library
+int use_n = fn(int k) { let n := k + 1; let SIZE := 3; if k > 0 { return n * 4 + SIZE; } raw(n) }
+int twice = fn(int total) { total * 2 }
+int third = fn(int mean, int distance) { let sum := mean + distance; sum * 3 }
+|float64, int| pair = fn() { return 1.5, 2; }
+
+@_start
+int main = fn() {
+    let p := alloc(8 as ulong);
+    dump(p);
+    io.printf("% % % %\n", raw(3), n(), use_n(1), use_n(0));
+    io.printf("% % %\n", total(1), twice(5), third(5, 6));
+    -- the name of a tuple that was opened, again after it and with another type
+    if let a, b := pair(); true { io.printf("% %\n", a, b); }
+    let a := "text";
+    let b := 2.5;
+    io.printf("% %\n", a, b);
+    0
+}

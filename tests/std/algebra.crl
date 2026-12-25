@@ -1,0 +1,94 @@
+const io := @import("stdio");
+..@import("math");
+
+void parabola = fn(float64 x, float64* y) { y.* = x * x - 2.0; }
+void wave = fn(float64 x, float64* y) { y.* = x.sin(); }
+
+bool near = fn(float64 a, float64 b) { math_abs(a - b) <= 1.0e-13 * .(1.0 + math_abs(b)) }
+void show = fn(c_strz name, poly p) {
+    io.printf("%:", name);
+    let i := p.degree();
+    while i >= 0 { io.printf(" %", p.coefficient(i)); i--; }
+    io.println("");
+}
+void roots = fn(c_strz name, poly p) {
+    let out := .[float64; 8] { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    let n := p.roots(&out as float64*);
+    io.printf("% %:", name, n);
+    let i := 0;
+    while i < n { io.printf(" %", .(out[i] * 1000000.0)::round() / 1000000.0); i++; }
+    io.println("");
+}
+
+@_start
+int main = fn() {
+    -- roots of any degree
+    io.printf("% % % %\n", square(81.0, 4), square(-32.0, 5), square(1024.0, 10), 27.0::root(3));
+    io.printf("% % %\n", square(16.0, -4), square(-4.0, 2)::is_nan(), near(square(2.0, 7)::powi(7), 2.0));
+
+    -- equations
+    if let a, b, n := bhaskara(1.0, -5.0, 6.0); true { io.printf("% % %\n", a, b, n); }
+    if let a, b, n := bhaskara(-1.0, 0.0, 9.0); true { io.printf("% % %\n", a, b, n); }
+    if let a, b, n := bhaskara(1.0, 2.0, 1.0); true { io.printf("% % %\n", a, b, n); }
+    if let a, b, n := bhaskara(1.0, 2.0, 5.0); true { io.printf("%\n", n); }
+    if let a, b, n := bhaskara(0.0, 2.0, -5.0); true { io.printf("% %\n", a, n); }
+    if let a, b, n := bhaskara(1.0, -100000000.0, 1.0); true { io.printf("% % %\n", a, b, n); }
+    if let a, b := bhaskara_complex(1.0, 2.0, 5.0); true { io.printf("% %\n", a, b); }
+    if let x, ok := linear(2.0, -7.0); true { io.printf("% %\n", x, ok); }
+    if let x, y, z, n := cubic(1.0, -6.0, 11.0, -6.0); true { io.printf("% % % %\n", near(x, 1.0), near(y, 2.0), near(z, 3.0), n); }
+    if let x, y, z, n := cubic(1.0, 0.0, 0.0, -8.0); true { io.printf("% %\n", near(x, 2.0), n); }
+
+    -- geometry
+    io.printf("% % % %\n", thales(2.0, 3.0, 8.0), hypotenuse(3.0, 4.0), leg(13.0, 5.0), heron(3.0, 4.0, 5.0));
+    io.printf("% % %\n", heron(1.0, 2.0, 5.0), distance(1.0, 1.0, 4.0, 5.0), distance(0.0, 0.0, 0.0, 2.0, 3.0, 6.0));
+    io.printf("% % %\n", near(law_of_cosines(3.0, 4.0, PI / 2.0), 5.0), near(angle_between(3.0, 4.0, 5.0), PI / 2.0),
+              near(law_of_sines(1.0, PI / 6.0, PI / 2.0), 2.0));
+
+    -- counting and sequences
+    io.printf("% % % % %\n", factorial(5), factorial(20), arrangements(10, 3), combinations(52, 5), combinations(62, 31));
+    io.printf("% % % % %\n", fibonacci(90), is_prime(97 as uint64), is_prime(91 as uint64), is_prime(1 as uint64), is_prime(4294967291 as uint64));
+    io.printf("% % % %\n", ap_term(1.0, 2.0, 50), ap_sum(1.0, 1.0, 100), gp_term(3.0, 2.0, 5), gp_sum(1.0, 2.0, 10));
+
+    -- statistics and calculus
+    let v := .[float64; 8] { 2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0 };
+    io.printf("% % % %\n", sum(&v as float64*, 8 as ulong), mean(&v as float64*, 8 as ulong), variance(&v as float64*, 8 as ulong), deviation(&v as float64*, 8 as ulong));
+    io.printf("% %\n", math_abs(derivative_at(::parabola, 3.0) - 6.0) < 1.0e-9, near(integral_of(::wave, 0.0, PI), 2.0));
+    if let x, ok := zero_of(::parabola, 0.0, 2.0); true { io.printf("% %\n", near(x, 2.0::sqrt()), ok); }
+    if let x, ok := zero_of(::parabola, 2.0, 3.0); true { io.printf("%\n", ok); }
+
+    -- polynomials
+    let ca := .[float64; 4] { 1.0, -6.0, 11.0, -6.0 };       -- (x - 1)(x - 2)(x - 3)
+    let cb := .[float64; 2] { 1.0, -2.0 };
+    let a := poly.init(&ca as float64*, 4 as ulong);
+    let b := poly.init(&cb as float64*, 2 as ulong);
+    show("add", a.add(b));  show("sub", a.sub(a));  show("mul", mul_pol(a, b));  show("scaled", b.scaled(3.0));
+    if var q1, r1, ok1 := div_pol(a, b); ok1 { show("quotient", q1); show("rest", r1); }
+    let cc := .[float64; 3] { 0.0, 1.0, 1.0 };
+    let c := poly.init(&cc as float64*, 3 as ulong);
+    if var q2, r2, ok2 := a.div(c); ok2 { show("quotient", q2); show("rest", r2); }
+    if var q3, r3, ok3 := b.div(a); ok3 { show("quotient", q3); show("rest", r3); }
+    let zero := b.sub(b);
+    if var q4, r4, ok4 := a.div(zero); true { io.printf("by zero %\n", ok4); }
+    show("derivative", a.derivative());  show("integral", b.integral(5.0));  show("power", c.power(4));
+    io.printf("% %\n", a.value(4.0), a.degree());
+    roots("three", a);  roots("double", c.power(2));  roots("none", c.power(2)::add(b.mul(b)));
+    roots("six", a.mul(b.derivative())::mul(c)::mul(a.derivative()));
+
+    -- matrices
+    let cm := .[float64; 9] { 2.0, 1.0, -1.0, -3.0, -1.0, 2.0, -2.0, 1.0, 2.0 };
+    let m := matrix.init(&cm as float64*, 3 as ulong, 3 as ulong);
+    let x := .[float64; 3] { 8.0, -11.0, -3.0 };
+    let ok := m.solve(&x as float64*);
+    io.printf("% % % % %\n", ok, near(x[0], 2.0), near(x[1], 3.0), near(x[2], -1.0), near(m.det(), -1.0));
+    if var inv, good := m.inverse(); good {
+        let p := m.mul(inv)::sub(matrix.identity(3 as ulong));
+        let far := 0.0;
+        let i := 0 as ulong;
+        while i < 9 { far = far.max(math_abs(p.at(i / 3, i % 3))); i++; }
+        io.printf("% % %\n", far < 1.0e-13, m.transposed()::at(0 as ulong, 2 as ulong), m.add(m)::at(2 as ulong, 0 as ulong));
+    }
+    let ones := .[float64; 4] { 1.0, 2.0, 2.0, 4.0 };
+    let flat := matrix.init(&ones as float64*, 2 as ulong, 2 as ulong);
+    if var none, bad := flat.inverse(); true { io.printf("% %\n", bad, flat.det()); }
+    0
+}

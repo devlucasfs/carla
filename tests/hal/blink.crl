@@ -1,0 +1,16 @@
+-- The LED of the board, half a second on and half off. The serial says how it is.
+..@import("hal");
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    let led := gpio.init(LED);
+    led.output();
+    while true {
+        led.toggle();
+        out.print(millis()); out.print(" led "); out.println(led.read());
+        delay_ms(500 as uint32);
+    }
+    0
+}

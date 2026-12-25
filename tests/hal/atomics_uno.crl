@@ -1,0 +1,17 @@
+-- One bit of a port of the Uno, with nobody reading what was there: `sbi` or `cbi`, one instruction that
+-- the hardware can't cut. The LED of the board (bit 5 of PORTB) goes on, off, and turns over.
+..@import("hal");
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32); let led := gpio.init(LED); led.output();
+    let port := 0x25 as uint8*;
+    let _a := atomic! or(port, 32);   out.print(port.*); out.print(" ");       -- 32
+    let _b := atomic! and(port, 223); out.print(port.*); out.print(" ");       -- 0
+    let _c := atomic! xor(port, 32);  out.print(port.*); out.print(" ");       -- 32
+    let _d := atomic! xor(port, 32);  out.print(port.*); out.print(" ");       -- 0
+    let _e := atomic! or(port, 33);   out.print(port.*); out.print(" ");       -- 33: two bits, without interrupts
+    out.print(atomic! and(port, 0)); out.print(" "); out.print(port.*); out.println(" done");      -- 33 0
+    0
+}

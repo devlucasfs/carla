@@ -1,0 +1,61 @@
+-- `panic!`, `nopanic!` and `volatile!`
+const io := @import("stdio");
+..@import("strings");
+using pair = |int, |uint8, int64|, c_strz|;
+using point = |int, int|;
+
+pair make = fn() { return 1, |uint8, int64| { 2 as uint8, 3 as int64 }, "x"; }
+void bye = fn(int n) { io.printf("defer %\n", n); }
+int check = fn(int v) { if v < 0 { panic!("negative"); } v * 2 }
+int deep = fn(int v) { defer bye(v); let r := check(v); io.println("after check"); r + 1 }
+int down = fn(int n) { if n == 0 { panic!("end"); } down(n - 1) + 1 }
+void nothing = fn(int v) { check(v); io.println("not negative"); }
+
+-- what panics under these only makes them return zero
+int direct = fn(int v) nopanic! { defer bye(1); defer bye(2); if v == 3 { panic!("three"); } v }
+int under = fn(int v) nopanic! { defer bye(10); let r := deep(v); io.println("fine"); r }
+int recursive = fn(int n) nopanic! { down(n) + 100 }
+void empty = fn(int v) nopanic! { nothing(v); io.println("got here"); }
+int arrow = fn(int v) nopanic! -> check(v) + 1;
+int in_loop = fn(int n) nopanic! { let s := 0; let i := 0; while check(n - i) >= 0 { s += 1; i++; } s }
+bool both = fn(int v) nopanic! { v > 0 && check(v - 10) > 0 }
+double real = fn(int v) nopanic! { let _x := check(v); 2.5 }
+point two = fn(int v) nopanic! { let r := check(v); return r, r + 1; }
+pair three = fn(int v, pair* p) nopanic! { let _x := check(v); p.* }
+int64 wide = fn(int v) nopanic! { let _x := check(v); 5 as int64 }
+c_strz text = fn(int v) nopanic! { let _x := check(v); "text" }
+int nested = fn(int v) nopanic! { let a := under(v); a + check(v + 5) }
+
+extend point {
+    int first = fn(self) { if self->0.* == 0 { panic!("no first"); } self->0.* }
+    int safe = fn(self) nopanic! { self.*.first() + 1 }
+}
+T pick = fn<T>(T* v, int i) { if i > 2 { panic!("out"); } v[i] }
+T pick_safe = fn<T>(T* v, int i) nopanic! { pick(v, i) }
+namespace inside { int f = fn(int v) { check(v) } int g = fn(int v) nopanic! { f(v) + 1 } }
+int call_it = fn(fn_ref f) nopanic! { fn f(); 7 }
+
+-- `volatile!`, of a function and of a block
+int polled = fn(int* p) volatile! { p.* = 1; p.* = 2; let a := p.*; let b := p.*; p.*; a + b }
+int block = fn(int* p) { let t := 0; volatile! { let i := 0; while i < 3 { p.* += i; t += p.*; i++; } } t }
+int last = fn(int* p) { volatile! { p.* } }
+int own = fn() volatile! { let x := 5; let p := &x; p.* = 6; let y := x; x = 9; y * 10 + p.* }
+int all_of_it = fn(point* p, int v) volatile! nopanic! { p->0.* = v; let q := p.*; let r := &q; check(v) + r->0.* + p->1.* }
+
+@_start
+int main = fn() {
+    io.printf("% %\n", direct(1), direct(3));
+    io.printf("% %\n", under(4), under(-4));
+    io.printf("% %\n", recursive(3), arrow(4)); io.printf("%\n", arrow(-4));
+    empty(1); empty(-1); io.printf("% %\n", in_loop(3), both(20)); io.printf("% %\n", both(0), both(5));
+    io.printf("% % % %\n", real(1), real(-1), wide(1), wide(-1));
+    if let a, b := two(4); true { io.printf("% % ", a, b); } if let c, d := two(-4); true { io.printf("% %\n", c, d); }
+    let o := make(); if let e, m, t := three(1, &o); true { io.printf("% % ", e, t); } if let e2, m2, t2 := three(-1, &o); true { io.printf("% %\n", e2, t2 as int); }
+    io.printf("% %\n", text(1), text(-1) as int == 0); io.printf("%\n", nested(-6));
+    let p := two(3); let z := two(0); io.printf("% %\n", p.safe(), z.safe());
+    let v := .[int; 3] { 7, 8, 9 }; io.printf("% %\n", pick_safe(&v as int*, 2), pick_safe(&v as int*, 3));
+    io.printf("% % %\n", inside.g(1), inside.g(-1), check(21));
+    let n := 0; io.printf("% %\n", polled(&n), n); io.printf("% % % %\n", block(&n), n, last(&n), own());
+    io.printf("% %\n", all_of_it(&p, 5), all_of_it(&p, -5));
+    0
+}

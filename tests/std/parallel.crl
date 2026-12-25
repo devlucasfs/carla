@@ -1,0 +1,65 @@
+-- The same answers as `algo` and `math`, in small lists and in the ones that go to all the cores
+const io := @import("stdio");
+..@import("parallel");
+..@import("parallel_math");
+
+using pair = |int, int|;
+extend pair {
+    int compare = fn(self, pair o) { let b := &o; self->0.* - b->0.* }
+    bool equals = fn(self, pair o) { let b := &o; self->0.* == b->0.* }
+}
+uint64 next = fn(uint64* x) { let v := x.*; v = v ^ .(v << 13); v = v ^ .(v >> 7); v = v ^ .(v << 17); x.* = v; v }
+bool order = fn<T>(T* v, ulong n) { let i := 1 as ulong; while i < n { if v[i] < v[i - 1] { return false; } i++; } true }
+
+-- how: 0 at random, 1 already sorted, 2 backwards, 3 few different, 4 all the same
+@for t in (int8, uint16, int32, uint64, float64) {
+    void sorts_$t = fn(int n, int how) {
+        let a := alloc(.(n as ulong) * 8 + 8) as $t*; let b := alloc(.(n as ulong) * 8 + 8) as $t*; let x := 88172645463325252 as uint64; let i := 0;
+        while i < n {
+            let r := .(next(&x) % 1000000) as int;
+            if how == 1 { r = i / 1000; } if how == 2 { r = .(n - i) / 1000; } if how == 3 { r = r % 5; } if how == 4 { r = 9; }
+            a[i] = r as $t; b[i] = a[i]; i++;
+        }
+        sort(a, n as ulong); par_sort(b, n as ulong);
+        let same := order(b, n as ulong); i = 0; while i < n { if a[i] != b[i] { same = false; } i++; }
+        if !same { io.printf("wrong sort % %\n", n, how); }
+        dump(a as byte*); dump(b as byte*);
+    }
+}
+void items = fn(int n, int kinds) {
+    let v := alloc(.(n as ulong) * 16) as pair*; let x := 1234567 as uint64; let i := 0;
+    while i < n { let p := v + i; p->0.* = .(next(&x) % .(kinds as uint64)) as int; p->1.* = i; i++; }
+    par_sort_items(v, n as ulong); let ok := true; i = 1;
+    while i < n { let p1 := v + i; let p2 := v + .(i - 1); if p2->0.* > p1->0.* || .(p2->0.* == p1->0.* && p2->1.* > p1->1.*) { ok = false; } i++; }
+    io.printf("items % %\n", n, ok); dump(v as byte*);
+}
+void scans = fn(int n) {
+    let v := alloc(.(n as ulong) * 8) as float64*; let x := 99 as uint64; let i := 0; let size := n as ulong;
+    while i < n { v[i] = .(.(next(&x) % 1000003) as float64) / 7.0; i++; }
+    let s := par_sum_of(v, size); let same := true; i = 0; while i < 5 { if par_sum_of(v, size) != s { same = false; } i++; }
+    let near := s - sum_of(v, size); io.printf("% % % % ", same, near < 1.0 && near > -1.0, par_min_of(v, size) == min_of(v, size), par_max_of(v, size) == max_of(v, size));
+    let one := -5.0; v[n - 1] = one; v[n / 2] = one; v[n / 2 + 1] = one;
+    io.printf("% % % ", par_place_of(v, size, one) == .(n / 2) as ulong, par_count_items(v, size, one), par_place_of(v, size, -7.0) == size);
+    v[3] = one; io.printf("%\n", par_place_of(v, size, one)); dump(v as byte*);
+}
+void products = fn(ulong n, ulong m, ulong w) {
+    let a := matrix.init(n, m); let b := matrix.init(m, w); let i := 0 as ulong;
+    while i < n * m { a.set(i / m, i % m, .(.(i % 17) as float64) / 3.0); i++; } i = 0 as ulong; while i < m * w { b.set(i / w, i % w, .(.(i % 13) as float64) - 5.5); i++; }
+    let c := a.mul(b); let d := par_mul(a, b); let same := true; i = 0 as ulong; while i < n * w { if c.at(i / w, i % w) != d.at(i / w, i % w) { same = false; } i++; }
+    io.printf("product % % %\n", d.lines(), d.columns(), same); a.deinit(); b.deinit(); c.deinit(); d.deinit();
+}
+-- the address of one version of a generic function
+void adds = fn<T>(T* to, T* what) { to.* = to.* + what.*; }
+ulong size_in = fn<T, U>(T* a, U* b) { .(@sizeof(T) as ulong) * 100 + .(@sizeof(U) as ulong) }
+
+@_start
+int main = fn() {
+    @for t in (int8, uint16, int32, uint64, float64) { for let how$t : 0..5 { sorts_$t(41003, how$t); } }
+    sorts_int32(0, 0); sorts_int32(1, 0); sorts_int32(2, 2); sorts_int32(39999, 0); sorts_int32(40000, 0); sorts_uint64(150001, 0); io.println("sorts");
+    items(1000, 10); items(50001, 7); items(90000, 1000000); items(40000, 1);
+    scans(1000); scans(70000); scans(1500007);
+    products(3 as ulong, 4 as ulong, 5 as ulong); products(130 as ulong, 140 as ulong, 150 as ulong); products(1 as ulong, 1500 as ulong, 1500 as ulong);
+    let f := ::adds<float64>; let g := ::adds<int8>; let x := 1.5; let y := 2.25; let c := 100 as int8; let d := 100 as int8; fn f(&x, &y); fn g(&c, &d);
+    let h := ::size_in<int8, pair>; let same_one := h == ::size_in<int8, pair> && h != ::size_in<pair, int8>; io.printf("% % %\n", x, c, same_one);
+    0
+}

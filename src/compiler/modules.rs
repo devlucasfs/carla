@@ -33,7 +33,7 @@ use crate::compiler::{
     scanner::{
         BinOP::IterConcat,
         FORWARDS, FileId,
-        Keywords::{Const, Constexpr},
+        Keywords::{Const, Constexpr, NoPanic, Panic},
         PBB::{Brace, Paren},
         Scanner,
         TokenKind::{self, BinaryOperator, Identifier, Keyword, Semi, Walrus},
@@ -51,8 +51,13 @@ const FLOAT_TYPES: [&str; 6] = ["float16", "half", "float32", "float", "float64"
 /// The operations of the wide floats. It's imported by itself into a program that needs it.
 const WIDE: &str = "wide";
 
-/// The libraries that mention the types of more than 64 bits even in a program without them.
-const WIDE_LIBS: [&str; 4] = [WIDE, "wide_text", "stdio", "json"];
+/// The libraries that mention the types of more than 64 bits even in a program without them: to print
+/// them, to move bytes with them, or for a constant that only fits in a `uint64`.
+const WIDE_LIBS: [&str; 9] =
+    [WIDE, "wide_text", "stdio", "json", "mem", "numbers", "text", "regex", "random"];
+
+/// What a `panic!` does. Like `wide`, only in a program that needs it.
+const PANIC: &str = "panic";
 
 /// The library that `@_start` imports.
 pub const ENTRY: &str = "entry";
@@ -257,6 +262,8 @@ pub struct Files {
     always: HashSet<String>,
     wide: bool,
     pretty: bool,
+    panics: bool,
+    nopanic: bool,
 }
 
 impl Files {
@@ -270,6 +277,12 @@ impl Files {
         files.wide = files.mentions_wide();
         let path = resolve("", WIDE)?;
         if files.wide && Path::new(&path).is_file() {
+            files.read(&path, &path)?;
+        }
+        files.panics = files.mentions(&[], &|t| *t == Keyword(Panic));
+        files.nopanic = files.panics && files.mentions(&[], &|t| *t == Keyword(NoPanic));
+        let path = resolve("", PANIC)?;
+        if files.panics && Path::new(&path).is_file() {
             files.read(&path, &path)?;
         }
         Ok(files)
@@ -444,6 +457,11 @@ impl Modules {
         self.files.has_pretty()
     }
 
+    /// Is there something that a `nopanic!` has to stop?
+    pub fn has_nopanic(&self) -> bool {
+        self.files.nopanic
+    }
+
     pub fn file(&self) -> FileId {
         self.file
     }
@@ -544,7 +562,12 @@ impl Symbols {
     /// `..@import("name");`
     pub fn import_inline(&mut self, name: &str, our: bool) -> Result<Node, String> {
         let (key, file) = self.find_file(name)?;
-        if self.modules.spaces.contains_key(&key) {
+        if let Some(space) = self.modules.spaces.get(&key).cloned() {
+            // the library of `panic!` comes by itself: how the program imports the others is up to it
+            if resolve("", PANIC).is_ok_and(|p| p == file_path(self.modules.file)) {
+                self.bring(&[space], "write")?;
+                return Ok(Node::Nop);
+            }
             return Err(format!(
                 "`{name}` was already imported with a namespace, it can't also be imported with \
                  `..@import`"
@@ -655,7 +678,7 @@ pub fn parse(files: Rc<Files>, syms: &mut Symbols) -> Vec<Node> {
     syms.push_scope();
     let key = files.main.clone();
     let file = intern_file(&files.shown[&key]);
-    syms.modules = Modules { top: syms.depth(), files, ..Default::default() };
+    syms.modules = Modules { top: syms.depth(), files: files.clone(), ..Default::default() };
     let mut nodes = vec![];
     if let Some(wide) = syms.wide_library() {
         syms.modules.inline.push((wide.clone(), vec![]));
@@ -665,6 +688,16 @@ pub fn parse(files: Rc<Files>, syms: &mut Symbols) -> Vec<Node> {
 
     syms.modules.inline.push((key.clone(), vec![]));
     nodes.extend(syms.compile(&key, file, vec![]));
+
+    let panic = resolve("", PANIC).ok().filter(|p| files.panics && files.ready.contains_key(p));
+    if let Some(key) = panic {
+        let space = namespace_of(&key);
+        syms.enter_namespace(space.clone());
+        let nodes_of_it = syms.compile(&key, intern_file(&key), vec![]);
+        syms.leave_namespace();
+        nodes.push(Node::Namespace(vec![space], nodes_of_it));
+        syms.forwards.push(crate::compiler::panic::handler());
+    }
     nodes
 }
 

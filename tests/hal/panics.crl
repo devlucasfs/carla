@@ -1,0 +1,28 @@
+-- `volatile!`, `nopanic!` and then `panic!`, in the three boards: "ok 0 7", the message, and it stops
+-- (the ESP32 starts again).
+..@import("hal");
+
+void on_panic = fn(c_strz why, c_strz place) {
+    let out := uart.init(115200 as uint32);
+    out.print("panic: "); out.print(why); out.print(" at "); out.println(place); out.flush();
+}
+int check = fn(int v) { if v < 0 { panic!("negative"); } v }
+int safe = fn(int v) nopanic! { check(v) + 1 }
+
+-- a value that only the hardware or an interrupt changes
+bool moves = fn(uint8* counter) volatile! {
+    let first := counter.*; let i := 0;
+    while i < 30000 { if counter.* != first { return true; } i++; }
+    false
+}
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    constexpr(runa: arch == avr) { if !moves(0x46 as uint8*) { out.println("the timer is still"); } }     -- TCNT0
+    out.print("ok "); out.print(safe(-5)); out.print(" "); out.println(safe(6)); out.flush();
+    check(-1);
+    out.println("never here");
+    0
+}

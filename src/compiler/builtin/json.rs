@@ -32,7 +32,7 @@ pub fn run(args: &Args, syms: &mut Symbols) -> Result<Expr, String> {
 ///
 /// ```carla
 /// using Person = |string `json:"name"`, byte `id:"age"`, int `json:"-"`|;
-/// let s := @json(p);          -- {"name":"Lucas","age":14}
+/// let s := @json(p);          -- {"name":"Lucas","age":17}
 /// ```
 ///
 /// * a tuple whose members have `json` or `id` notes is an object. The key is the `json` note,

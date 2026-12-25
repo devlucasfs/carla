@@ -1,0 +1,31 @@
+defer 2
+defer 1
+defer 2
+defer 1
+1 0
+after check
+defer 4
+fine
+defer 10
+defer -4
+defer 10
+9 0
+0 9
+0
+not negative
+got here
+0 1
+0 0
+2.5 0.0 5 0
+8 9 0 0
+1 x 0 0
+text 1
+defer -6
+defer 10
+0
+7 0
+9 0
+3 0 42
+4 2
+10 5 5 69
+22 0

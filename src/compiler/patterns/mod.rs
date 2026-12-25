@@ -6,7 +6,7 @@ use crate::{
     compiler::{
         iterator::ContextIterator, nesting::Context::Common, node::Node, probe, scanner::{
             BinOP::IterConcat,
-            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Wild}, file_path,
+            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, Volatile, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Wild}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -30,6 +30,7 @@ pub mod extend;
 pub mod r#extern;
 pub mod lambda;
 pub mod export;
+pub mod generic;
 pub mod set_symbol;
 pub mod switch;
 pub mod types;
@@ -38,6 +39,7 @@ pub mod ret;
 pub mod jump;
 pub mod unfold;
 pub mod using;
+pub mod volatile;
 
 macro_rules! try_pattern {
     ($iterator:expr, $errors:expr, $origin:expr, $result:expr) => {
@@ -347,6 +349,10 @@ fn statement(
                 "For loop parser",
                 for_loop::work(token, syms, iterator)
             );
+        }
+
+        Keyword(Volatile) => {
+            try_pattern!(iterator, errors, "Volatile parser", volatile::work(syms, iterator));
         }
 
         Keyword(While) => {

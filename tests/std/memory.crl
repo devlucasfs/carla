@@ -1,0 +1,49 @@
+const io := @import("stdio");
+..@import("mem");
+void check = fn(c_strz name, bool ok) { if !ok { io.printf("FAIL %\n", name); } }
+@_start
+int main = fn() {
+    let a := alloc(4096); let b := alloc(4096);
+    let bad := 0;
+    -- every size and alignment against a byte loop
+    for let n : 0..200 { for let off : 0..9 {
+        let k := 0; while k < 300 { a[k] = .(k * 7 + n) as byte; b[k] = 0 as byte; k++; }
+        memcpy(b + off, a + 3, n as ulong);
+        k = 0; while k < n { if b[off + k] != a[3 + k] { bad++; } k++; }
+        if b[off + n] != 0 { bad++; }
+        if memcmp(b + off, a + 3, n as ulong) != 0 { bad++; }
+        if !memeq(b + off, a + 3, n as ulong) { bad++; }
+        if n > 0 { b[off + n - 1] = .(b[off + n - 1] ^ 1) as byte;
+            if memeq(b + off, a + 3, n as ulong) { bad++; }
+            if memcmp(b + off, a + 3, n as ulong) == 0 { bad++; } }
+        memset(b + off, 0xEE, n as ulong);
+        k = 0; while k < n { if b[off + k] != -18 { bad++; } k++; }
+        if b[off + n] != 0 { bad++; }
+        b[off + n] = 5 as byte;
+        if memchr(b + off, 5, 250 as ulong) != b + off + n { bad++; }
+        if memchr(b + off, 5, n as ulong) != nil { bad++; }
+        b[off + n] = 0 as byte;
+        if strlen(.(b + off) as c_strz) != n as ulong { bad++; }
+        -- overlap, both ways
+        k = 0; while k < 300 { a[k] = .(k * 3) as byte; k++; }
+        memmove(a + off, a, n as ulong);
+        k = 0; while k < n { if a[off + k] != .(k * 3) as byte { bad++; } k++; }
+        k = 0; while k < 300 { a[k] = .(k * 3) as byte; k++; }
+        memmove(a, a + off, n as ulong);
+        k = 0; while k < n { if a[k] != .(.(k + off) * 3) as byte { bad++; } k++; }
+    } }
+    io.printf("bad=%\n", bad);
+    let s := "hello"::to_string();
+    memzero(a, 64 as ulong);
+    let n := memcpy(a, s); n += memcpy(a + n, ", world");
+    let z := a as c_strz;
+    io.printf("% % %\n", n, z, strlen(z));
+    io.printf("% % % %\n", memcmp("abc", s) < 0, memeq(s, "hello"), memcmp("ab", "abc"), memcmp("b", "abc") > 0);
+    let v := .[int; 4] { 1, 2, 3, 4 }; let w := @zero(.[int; 4]);
+    copy_items(&w[0], &v[0], 4 as ulong); swap(&w[0], &w[3]);
+    io.printf("% % % %\n", w[0], w[1], w[2], w[3]);
+    memcpy(&w[0], &v[2], 16 as ulong); io.printf("% %\n", w[0], w[1]);
+    let big := "the quick brown fox jumps over"::to_string();
+    io.printf("% %\n", mem_find(big.data(), big.size(), "jumps" as byte*, 5 as ulong), mem_find(big.data(), big.size(), "zz" as byte*, 2 as ulong));
+    0
+}

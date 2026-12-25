@@ -715,6 +715,15 @@ fn parse_base(
         return Ok(ty);
     }
 
+    // the `T` of a generic function
+    if let Some(mut ty) = syms.type_var(id).cloned() {
+        while matches!(iterator.peek(), Some(Context::Common(t)) if t.kind == MathOperator(Star)) {
+            iterator.next();
+            ty.levels += 1;
+        }
+        return Ok(ty);
+    }
+
     // `ns.T` / `ns.inner.T` (consumes the path), or a plain `T`, which is looked up from the
     // namespace we are in: a sibling type doesn't need the namespace in front of it.
     let (name, label) = match namespace::read_path(id, syms, iterator)? {

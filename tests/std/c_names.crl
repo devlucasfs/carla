@@ -1,0 +1,5 @@
+-- Functions named as others of the C library: the program calls its own.
+const io := @import("stdio");
+@for name in (abs, strcmp, puts, toupper, rand, isdigit, ffs, labs, putchar, toascii) { int $name = fn(int x) { if x > 1000 { return $name(x - 1); } x + 1 } }
+@_start
+int main = fn() { @for name in (abs, strcmp, puts, toupper, rand, isdigit, ffs, labs, putchar, toascii) { io.printf("% ", $name(1003)); } io.println(""); 0 }

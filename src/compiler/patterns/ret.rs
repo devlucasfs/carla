@@ -28,6 +28,11 @@ pub fn work(
 
     while matches!(iterator.peek(), Some(Common(tk)) if tk.kind == Comma) {
         iterator.next();
+        // `return a,;`: a tuple with one element
+        if values.len() == 1 && matches!(iterator.peek(), Some(Common(tk)) if tk.kind == Semi) {
+            iterator.next();
+            return Ok(STMTReturnTuple(values));
+        }
         values.push(expressions::parse(syms, iterator)?);
     }
 

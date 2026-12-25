@@ -1,0 +1,12 @@
+sorts
+items 1000 1
+items 50001 1
+items 90000 1
+items 40000 1
+1 1 1 1 1 3 1 3
+1 1 1 1 1 3 1 3
+1 1 1 1 1 3 1 3
+product 3 5 1
+product 130 150 1
+product 1 1500 1
+3.75 -56 1

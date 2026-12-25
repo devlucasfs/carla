@@ -16,7 +16,7 @@ use crate::{
     commands::build::BUILD_EXTENSOR,
     compiler::{
         charsert,
-        codegen::Codegen,
+        patterns::generic,
         modules::{self, Files},
         probe::{self, Loc, What},
         scanner::{FORWARDS, file_path},
@@ -67,7 +67,7 @@ fn check(entry: &str, root: &str, texts: HashMap<String, String>) -> Value {
             target(root, &files, &mut syms);
             types = syms.type_names();
             let nodes = modules::parse(files, &mut syms);
-            probe::attempt(|| Codegen::new(nodes).generate(&mut syms, None));
+            probe::attempt(|| generic::program(nodes, &mut syms));
         })
         .is_some()
     });

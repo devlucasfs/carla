@@ -1,0 +1,21 @@
+-- Every `atomic!`, in the sizes that all the chips have. It prints the same in all of them, five times.
+..@import("hal");
+
+@for t in (int32, uint32) {
+    void test_$t = fn(uart* out) {
+        let v := 7 as $t; let p := &v;
+        let a := atomic! add(p, 5); let b := atomic! sub(p, 2); let c := atomic! and(p, 6); let d := atomic! or(p, 9); let e := atomic! xor(p, 3);
+        let f := atomic! swap(p, 100000); let g := atomic! cas(p, 100000, 70000); let h := atomic! cas(p, 100000, 50); let i := atomic! load(p);
+        atomic! store(p, 60); atomic! fence(); atomic! pause();
+        @for x in (a, b, c, d, e, f, g, h, i) { out.*.print($x); out.*.print(" "); }
+        out.*.println(v);
+    }
+}
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    let i := 0; while i < 5 { test_int32(&out); test_uint32(&out); out.println("done"); delay_ms(500 as uint32); i++; }
+    0
+}

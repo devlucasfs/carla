@@ -1,0 +1,48 @@
+const io := @import("stdio");
+..@import("arena");
+..@import("containers");
+..@import("algo");
+..@import("random");
+VEC(ints, int)
+MAP(ages, string, int)
+MAP(squares, int, int)
+@_start
+int main = fn() {
+    let dice := random.init(1 as uint64);
+    let v := ints.init();
+    for let i : 0..50000 { v.push(dice.between(-1000, 1000)); }
+    let total := sum_of(v.items(), v.size());
+    sort(v.items(), v.size());
+    io.printf("% % % % %\n", is_sorted(v.items(), v.size()), total == sum_of(v.items(), v.size()), min_of(v.items(), v.size()), max_of(v.items(), v.size()), v.size());
+    let where := 0 as ulong;
+    if let w, ok := search(v.items(), v.size(), 0); ok { where = w; io.printf("found %\n", v.at(w)); }
+    v.insert(2 as ulong, 7); v.remove(2 as ulong); v.swap_remove(0 as ulong); io.printf("% %\n", v.size(), v.pop());
+    v.deinit();
+
+    let m := squares.init();
+    for let i : 0..20000 { m.set(i * 7, i * i); }
+    let bad := 0;
+    for let i : 0..20000 { if i % 3 == 0 { if !m.remove(i * 7) { bad++; } } }
+    for let i : 0..20000 { if var x, ok := m.get(i * 7); false {} if ok != .(i % 3 != 0) || ok && x != i * i { bad++; } if m.has(i * 7 + 1) { bad++; } }
+    let count := 0; let at := 0 as ulong; while m.next(&at) { count++; if m.key(at) / 7 * .(m.key(at) / 7) != m.value(at) { bad++; } at++; }
+    io.printf("map % % bad %\n", m.size(), count, bad); m.deinit();
+
+    let words := ages.init();
+    let it := "the cat and the dog and the end"::words(); let one := ""::view();
+    while it.next(&one) { let n := words.slot(one); n.* = n.* + 1; }
+    if var the, _a := words.get("the"::view()); false {} if var and, _b := words.get("and"::view()); false {} if var no, has := words.get("cow"::view()); false {}
+    io.printf("% % % % %\n", words.size(), the, and, no, has); words.deinit();
+
+    let list := .[c_strz; 5] { "pear", "fig", "apple", "kiwi", "date" };
+    sort_items(&list as c_strz*, 5 as ulong);
+    io.printf("% % % % %\n", list[0], list[1], list[2], list[3], list[4]);
+
+    let a := arena.init(64 as ulong);
+    let wrong := 0;
+    for let r : 0..3 { for let i : 1..300 { let p := a.take(i as ulong) as byte*; if p[0] != 0 || p[i - 1] != 0 || p as ulong % 16 != 0 { wrong++; } mem_fill(p, 9 as byte, i as ulong); } a.reset(); }
+    a.deinit();
+    let nodes := pool.init(24 as ulong);
+    let x := nodes.take(); let y := nodes.take(); nodes.give(x); let z := nodes.take();
+    io.printf("arena % pool % %\n", wrong, x == z, x != y); nodes.deinit();
+    0
+}

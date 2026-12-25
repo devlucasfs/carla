@@ -4,7 +4,7 @@ use crate::compiler::{
     nesting::Context::{Block, Common},
     node::Node::{self, InternalType},
     patterns::{
-        lambda,
+        generic, lambda,
         types::{self, CarlaType},
     },
     probe::{self, What},
@@ -36,6 +36,9 @@ fn release(syms: &mut Symbols, name: &str) -> Result<(), String> {
             syms.erase(name);
             Ok(())
         }
+        // inside of a function, a variable can have the name of something of the program: a library
+        // doesn't know what the ones that import it declare
+        Some(_) if syms.is_local() && !syms.is_local_name(name) => Ok(()),
         Some(_) => Err(format!("{name} is already known")),
     }
 }
@@ -119,7 +122,10 @@ fn declare_function(
 
         name.to_string()
     } else if existing.is_empty() {
-        release(syms, &base)?;
+        // a function with type parameters can have the same name
+        if syms.generics_of(&base).is_none() {
+            release(syms, &base)?;
+        }
         base.clone()
     } else {
         abi::overload_symbol(&base, &sig)
@@ -150,6 +156,10 @@ pub fn work(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
+    if token.kind != Keyword(Let) && generic::follows(iterator) {
+        return generic::declare(token, syms, iterator);
+    }
+
     let ty = if token.kind == Keyword(Let) {
         None
     } else {
@@ -283,7 +293,6 @@ pub fn work(
                     probe::declare(What::Function, identifier, Some(ret), syms);
                     probe::last(|d| (d.params, d.method, d.owner) = (params, method, owner));
                 }
-                syms.set_last_declared_fn(fname.clone());
                 fname
             } else {
                 release(syms, name)?;
@@ -308,6 +317,9 @@ pub fn work(
                 hopeless: !(tk.kind == Sign || tk.kind == Walrus),
             }))
         }
-        _ => todo!(),
+        Some(crate::compiler::nesting::Context::Common(tk)) if tk.kind == crate::compiler::scanner::TokenKind::Comma => Err(format!(
+            "a declaration has one name: to open a tuple, use `if let {name}, other := value; true {{ ... }}`"
+        )),
+        _ => Err(format!("expected `=`, `:=` or `;` after `{name}`")),
     }
 }

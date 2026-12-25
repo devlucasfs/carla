@@ -1,0 +1,7 @@
+const io := @import("stdio");
+|int, bool| next = fn(int* p) { p.* += 1; return p.*, p.* < 6; }
+void plain = fn(int* p, int* sum) { let going := true; while going { if let n, ok := next(p); ok { sum.* += n; } else { going = false; } } }
+void again = fn(int* p, int* sum) { let going := true; while going { if let n, ok := next(p); ok { let _a := next(sum); let _b := next(sum); } else { going = false; } } }
+void atom = fn(int* p, int* sum) { let going := true; while going { if let n, ok := next(p); ok { let _b := atomic! add(sum, 1); } else { going = false; } } }
+@_start
+int main = fn() { @for f in (plain, again, atom) { let p$f := 0; let s$f := 0; $f(&p$f, &s$f); io.printf("% %\n", p$f, s$f); } 0 }

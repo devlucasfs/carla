@@ -1,0 +1,7 @@
+-- A `panic!` calls `on_panic`, if there is one, and ends the program
+..@import("strings");
+const io := @import("stdio");
+void on_panic = fn(c_strz why, c_strz place) { io.printf("hook: % (%)\n", why, place); }
+int f = fn(int v) { if v > 1 { panic!("too big"); } v }
+@_start
+int main = fn() { io.printf("%\n", f(1)); f(5) }

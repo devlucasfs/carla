@@ -1,0 +1,23 @@
+..@import("hal");
+void blink = fn<T: Pin>(T* p) { p.*.high(); p.*.low(); }
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    out.println("carla hal");
+    out.print("numbers "); out.print(-1234); out.print(" "); out.println(4000000000 as uint32);
+    let led := gpio.init(LED);
+    led.output();
+    led.high(); out.print("led "); out.print(led.read());
+    led.toggle(); out.print(" "); out.println(led.read());
+    blink(&led);
+    let a := micros(); delay_us(500); let b := micros(); delay_ms(20 as uint32); let c := micros();
+    let m := millis(); delay_ms(100 as uint32); let d := millis() - m;
+    out.print("us "); out.print(b - a); out.print(" "); out.print(c - b); out.print(" ms "); out.println(d);
+    let tick := ticker.init(10 as uint32);
+    let n := 0; let from := millis();
+    while millis() - from < 105 { if tick.due() { n++; } }
+    out.print("every "); out.println(n);
+    out.println("done"); out.flush();
+    0
+}

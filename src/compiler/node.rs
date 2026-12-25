@@ -3,7 +3,6 @@ use crate::compiler::{
         assign::Assign, conditional::Conditional, declaration::Variable, expressions::{Compiled, Expr}, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::Lambda, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
     },
     probe::Loc,
-    symbols::ConceptFn,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +23,6 @@ pub enum Node {
     STMTReturnVoid(bool),
     Syscall(Expr, i128),
     Function(Lambda),
-    ConceptFn(ConceptFn),
     Declare(Extern),
     Unfoldable(Unfold),
     Conditional(Conditional),
@@ -32,6 +30,8 @@ pub enum Node {
     Repeat(RepeatLoop),
     Switch(SwitchStmt),
     For(ForLoop),
+    /// `volatile! { ... }`
+    Volatile(Vec<Node>),
     IncDec(IncDec),
     /// Where each one of the next nodes is. Only for the language server (see `probe`).
     Lines(Vec<Loc>),

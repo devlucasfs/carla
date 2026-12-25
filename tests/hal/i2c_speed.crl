@@ -1,0 +1,15 @@
+..@import("hal");
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    let text := .[uint8; 4] { 1 as uint8, 2 as uint8, 3 as uint8, 4 as uint8 };
+    @for khz in (100, 400) {
+        let bus$khz := i2c.init(SDA, SCL, $khz);
+        let a$khz := micros(); let n$khz := 0;
+        while n$khz < 50 { let _f := bus$khz.found(80 as uint8); n$khz++; }
+        out.print("i2c $khz: us of each 50 "); out.println(micros() - a$khz);
+    }
+    out.println("done"); out.flush();
+    0
+}
