@@ -20,6 +20,10 @@ pub struct Binding {
     pub types: Vec<CarlaType>,
     pub offsets: Vec<i128>,
     pub value: Compiled,
+    /// The variables that the new ones take the place of: their `defer`s run now.
+    pub replaced: Vec<String>,
+    /// What to say of each name that was already of another variable.
+    pub retaken: Vec<(usize, String)>,
 }
 
 pub fn peek(it: &mut ContextIterator<'_>) -> Option<bool> {
@@ -75,6 +79,9 @@ pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding,
     let binding = build(syms, scoped, names, value)?;
     for (i, token) in tokens {
         probe::declare(What::Variable, token, Some(&binding.types[i]), syms);
+        if let Some((_, why)) = binding.retaken.iter().find(|(at, _)| *at == i) {
+            super::warn(token, why);
+        }
     }
     Ok(binding)
 }
@@ -120,9 +127,34 @@ pub fn build(
         expressions::tuple_offsets(&types)?
     };
 
+    for (i, name) in names.iter().enumerate() {
+        if name.is_some() && names[..i].contains(name) {
+            return Err(format!("the binding has two `{}`", name.as_deref().unwrap_or_default()));
+        }
+    }
+
+    let mut replaced = vec![];
+    let mut retaken = vec![];
     let mut declared = Vec::with_capacity(names.len());
-    for (name, ty) in names.iter().zip(&types) {
+    for (i, (name, ty)) in names.iter().zip(&types).enumerate() {
         declared.push(match name {
+            Some(name) if !scoped && is_variable(syms, name) => {
+                let before = syms.resolve(name).and_then(|real| match syms.lookup(real) {
+                    Some(Symbol::Variable(Some(ty), ..)) => Some(ty.to_string()),
+                    _ => None,
+                });
+                let (real, old) = syms.redeclare(name, ty);
+                if !syms.is_unsafe() {
+                    let (before, now) = (before.unwrap_or_else(|| "?".into()), ty.to_string());
+                    let place = if old.is_some() { "" } else { " in this block" };
+                    retaken.push((
+                        i,
+                        format!("this `var` takes the name `{name}` of another variable{place}: it was a `{before}`, now it's a `{now}` (`unsafe!` turns this warning off)"),
+                    ));
+                }
+                replaced.extend(old);
+                Some(real)
+            }
             Some(name) => Some(declare(syms, name, ty)?),
             None => None,
         });
@@ -134,7 +166,16 @@ pub fn build(
         types,
         offsets,
         value,
+        replaced,
+        retaken,
     })
+}
+
+/// Is it a variable of this function? A `var` can take its name, whatever its type is.
+fn is_variable(syms: &Symbols, name: &str) -> bool {
+    syms.is_local()
+        && syms.is_local_name(name)
+        && matches!(syms.lookup(name), Some(Symbol::Variable(_, _, false)))
 }
 
 pub fn declare(syms: &mut Symbols, name: &str, ty: &CarlaType) -> Result<String, String> {

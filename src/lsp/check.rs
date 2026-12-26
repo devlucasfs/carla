@@ -107,7 +107,15 @@ fn check(entry: &str, root: &str, texts: HashMap<String, String>) -> Value {
         .collect();
 
     let errors: Vec<Value> =
-        seen.diags.iter().map(|d| error(d.at, &nice(&d.message), entry, &seen.texts)).collect();
+        seen
+            .diags
+            .iter()
+            .map(|d| {
+                let mut out = error(d.at, &nice(&d.message), entry, &seen.texts);
+                out["severity"] = json!(if d.warning { 2 } else { 1 });
+                out
+            })
+            .collect();
 
     json!({
         "parsed": parsed,

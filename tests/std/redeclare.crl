@@ -1,0 +1,114 @@
+..@import("basic");
+const io := @import("stdio");
+
+unsafe!;       -- the names are taken on purpose
+
+concept Any = T where _;
+
+using Res = |int|;
+extend Res {
+    Res open = fn(int id) { io.printf("open(%) ", id); return id,; }
+    void close = fn(self) { io.printf("close(%) ", self->0.*); }
+}
+
+|int, c_strz| text = fn(int x) { x, "text" }
+|int, int| number = fn(int x) { x, x * 10 }
+|Res, bool| start = fn(int id) { return Res.open(id), id > 0; }
+|Res, bool| after = fn(Res* old, int id) { io.printf("after(%) ", old->0.*); return Res.open(id), true; }
+|int, bool| fails = fn(int x) { if x < 0 { panic!("negative"); } x, true }
+void bye = fn(int x) { io.printf("bye(%) ", x); }
+
+void types = fn() {
+    if var data, err := text(1); false {}
+    io.printf("% % | ", data, err);
+    let old := &err;
+    if var more, err := number(2); false {}
+    err++;
+    err += 1;
+    io.printf("% % % | ", more, err, old.*);
+    if var data, err := number(err); err > 0 { io.printf("in % % | ", data, err); }
+    err = err - 1;
+    let at := &err;
+    at.* += 5;
+    io.printf("% %\n", data, err);
+}
+
+void defers = fn() {
+    defer io.print("last\n");
+    if var r, ok := start(1); false {}
+    defer r.close();
+    if var other, ok := start(2); false {}
+    defer other.close();
+    io.print("[ ");
+    if var r, ok := after(&r, 3); false {}
+    io.print("] ");
+    defer r.close();
+    let now := &r;
+    io.printf("using(%) ", now->0.*);
+}
+
+int inside = fn(int n) {
+    let x := n;
+    if var v, x := number(x); false {}
+    if x > 5 {
+        if var w, x := text(x); false {}
+        io.printf("% ", x);
+        defer io.printf("% ", x);
+    }
+    let i := 0;
+    while i < 3 { if var x, err := number(i); false {} defer bye(x); if var x, err := text(x + 100); false {} io.printf("% % ", x, err); i++; }
+    x + v
+}
+
+int early = fn(int n) {
+    if var a, ok := number(n); false {}
+    defer bye(a);
+    if n == 1 { return 1; }
+    if var a, ok := number(n + 1); false {}
+    defer bye(a);
+    if n == 2 { return 2; }
+    a
+}
+
+int caught = fn(int n) nopanic! {
+    if var a, ok := fails(7); false {}
+    defer bye(a);
+    if var a, ok := fails(n); false {}
+    defer bye(a);
+    a + 1
+}
+
+int loops = fn() {
+    if var n, more := fails(9); false {}
+    defer bye(n);
+    let i := 0;
+    while var n, more := fails(i); more && i < 3 { io.printf("% ", n); i++; }
+    n
+}
+
+int param = fn(int p) { if var p, q := text(p); false {} io.printf("% % ", p, q); p }
+
+T last = fn<T: Any>(T a, T* b) unsafe! {
+    if var n, it := number(1); false {}
+    if var it := a; false {}
+    if var it := b.*; n == 1 { return it; }
+    a
+}
+
+@_start
+int main = fn() {
+    types();
+    defers();
+    io.printf("%\n", inside(1));
+    io.printf("%\n", early(1));
+    io.printf("%\n", early(2));
+    io.printf("%\n", early(3));
+    io.printf("%\n", caught(4));
+    io.printf("%\n", caught(-4));
+    io.printf("%\n", loops());
+    io.printf("%\n", param(3));
+    let far := 2.5;
+    let near := 40 as byte;
+    io.printf("% %\n", last(1.5, &far), last(9 as byte, &near));
+    0
+}

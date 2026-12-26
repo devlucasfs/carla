@@ -433,6 +433,7 @@ fn is_literal(e: &Expr) -> bool {
         Expr::Integer(_, ty) | Expr::Big(_, ty) => ty.to_string() == "int",
         Expr::Float(_, _, ty) => ty.to_string() == "float64",
         Expr::Nil => true,
+        Expr::If(c, _) => c.values().into_iter().all(is_literal),
         _ => false,
     }
 }
@@ -984,8 +985,10 @@ fn compile(f: &Rc<ConceptFn>, out: &mut Codegen, syms: &mut Symbols) {
             }
             methods.push(count);
         }
+        let outside = syms.set_unsafe(f.modifiers.unsafe_names);
         let mut code = Codegen::new(visitor::work(&f.body, syms));
         let body = code.function_body(syms, f.ret.clone(), f.modifiers);
+        syms.set_unsafe(outside);
         syms.pop_scope(); // the one of `visitor::work`
         syms.pop_scope();
         syms.set_concept_fn(None);

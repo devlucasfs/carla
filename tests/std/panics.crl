@@ -10,7 +10,7 @@ void bye = fn(int n) { io.printf("defer %\n", n); }
 int check = fn(int v) { if v < 0 { panic!("negative"); } v * 2 }
 int deep = fn(int v) { defer bye(v); let r := check(v); io.println("after check"); r + 1 }
 int down = fn(int n) { if n == 0 { panic!("end"); } down(n - 1) + 1 }
-void nothing = fn(int v) { check(v); io.println("not negative"); }
+void nothing = fn(int v) { _ = check(v); io.println("not negative"); }
 
 -- what panics under these only makes them return zero
 int direct = fn(int v) nopanic! { defer bye(1); defer bye(2); if v == 3 { panic!("three"); } v }

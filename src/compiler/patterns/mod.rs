@@ -1,12 +1,12 @@
-use std::path::Path;
+use std::{cell::RefCell, collections::HashSet, path::Path};
 
 use colorize::AnsiColor;
 
 use crate::{
     compiler::{
-        iterator::ContextIterator, nesting::Context::Common, node::Node, probe, scanner::{
+        iterator::ContextIterator, nesting::Context::Common, node::Node, probe::{self, Loc}, scanner::{
             BinOP::IterConcat,
-            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Using, Volatile, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Wild}, file_path,
+            Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Unsafe, Using, Volatile, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Semi, Sign, Wild}, file_path,
         }, symbols::Symbols,
     }, utils::compiler_outputs::CompilerOutputs,
 };
@@ -72,6 +72,38 @@ fn lexeme_width(line: &str, column: usize) -> usize {
     }
 
     1
+}
+
+/// Shows a warning at `token`, once, if the code is of the user: nobody can change the libraries.
+pub fn warn(token: &Token, message: &str) {
+    thread_local! {
+        /// A statement can be parsed more than once.
+        static SEEN: RefCell<HashSet<Loc>> = RefCell::new(HashSet::new());
+    }
+    let at = Loc::from(token);
+    if probe::is_library(token.file) || !SEEN.with(|s| s.borrow_mut().insert(at)) || probe::warn(at, message) {
+        return;
+    }
+
+    let path = file_path(token.file);
+    let (line, column) = (token.line.max(1) as usize, token.column.max(1) as usize);
+    let short = std::env::current_dir().ok().and_then(|d| Path::new(path).strip_prefix(d).ok());
+    let mut out = format!("{message}\n  {} {}:{line}:{column}", "-->".blue().bold(), short.unwrap_or(Path::new(path)).display());
+
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    if let Some(raw) = source.lines().nth(line - 1) {
+        let indent: usize = raw.chars().take(column - 1).map(|c| if c == '\t' { 4 } else { 1 }).sum();
+        let (number, bar) = (line.to_string(), "|".blue().bold());
+        out += &format!(
+            "\n{} {bar} {}\n{} {bar} {}{}",
+            number.clone().blue().bold(),
+            raw.replace('\t', "    "),
+            " ".repeat(number.len()),
+            " ".repeat(indent),
+            "^".repeat(lexeme_width(raw, column)).yellow().bold(),
+        );
+    }
+    CompilerOutputs::warn(out);
 }
 
 fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> String {
@@ -184,11 +216,43 @@ pub fn handler(
     syms: &mut Symbols,
     token: &Token,
 ) -> Option<Node> {
+    run(iterator, syms, token, false)
+}
+
+/// What comes after the `:=` or the `=` of a declaration: there, an `if` is a value and a call is used.
+pub fn initial_value(
+    iterator: &mut ContextIterator<'_>,
+    syms: &mut Symbols,
+    token: &Token,
+) -> Option<Node> {
+    run(iterator, syms, token, true)
+}
+
+fn run(
+    iterator: &mut ContextIterator<'_>,
+    syms: &mut Symbols,
+    token: &Token,
+    initial: bool,
+) -> Option<Node> {
     let caller = syms.modules.enter(token.file);
     probe::here(token.into());
-    let node = statement(iterator, syms, token);
+    let node = statement(iterator, syms, token, initial);
     syms.modules.leave(caller);
     node
+}
+
+/// `unsafe!;`, at the top of a file: a `var` of it can take the name of another variable without a warning.
+fn unsafe_file(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result<Node, String> {
+    if syms.is_local() {
+        return Err("`unsafe!;` goes at the top of the file; for one function, write `fn() unsafe! { ... }`".into());
+    }
+    match iterator.next() {
+        Some(Common(t)) if t.kind == Semi => {
+            syms.mark_unsafe_file();
+            Ok(Node::Nop)
+        }
+        _ => Err("Expected `;` after `unsafe!`".into()),
+    }
 }
 
 /// The statements about files: `const`, `@import` and the `our` before them.
@@ -227,6 +291,7 @@ fn statement(
     iterator: &mut ContextIterator<'_>,
     syms: &mut Symbols,
     token: &Token,
+    initial: bool,
 ) -> Option<Node> {
     let mut errors = vec![];
 
@@ -244,12 +309,17 @@ fn statement(
     // `@destruct(p);` and the other statement builtins (see `compiler::builtin`)
     if let Identifier(id) = &token.kind {
         if let Some(run) = crate::compiler::builtin::stmt(id) {
-            try_pattern!(
-                iterator,
-                errors,
-                "Builtin statement",
-                crate::compiler::builtin::run_stmt(id, run, syms, iterator)
-            );
+            try_pattern!(iterator, errors, "Builtin statement", {
+                let node = crate::compiler::builtin::run_stmt(id, run, syms, iterator);
+                // the names of a `@destruct` aren't written in it
+                if let Ok(Node::Conditional(conditional::Conditional { init: Some(names), .. })) = &node {
+                    let all: Vec<&str> = names.retaken.iter().map(|(_, why)| why.as_str()).collect();
+                    if !all.is_empty() {
+                        warn(token, &all.join("\n"));
+                    }
+                }
+                node
+            });
         }
     }
 
@@ -274,16 +344,16 @@ fn statement(
             iterator,
             errors,
             "Type parser",
-            types::work(token, syms, iterator)
+            types::alone(token, syms, iterator)
         );
     }
 
-    if expressions::starts_with(&token.kind) {
+    if expressions::starts_with(&token.kind) && token.kind != Keyword(If) {
         try_pattern!(
             iterator,
             errors,
             "Expressions parser",
-            expressions::work(token, syms, iterator)
+            expressions::statement(token, syms, iterator, initial)
         );
     }
 
@@ -355,6 +425,10 @@ fn statement(
             try_pattern!(iterator, errors, "Volatile parser", volatile::work(syms, iterator));
         }
 
+        Keyword(Unsafe) => {
+            try_pattern!(iterator, errors, "Unsafe parser", unsafe_file(syms, iterator));
+        }
+
         Keyword(While) => {
             try_pattern!(
                 iterator,
@@ -400,6 +474,10 @@ fn statement(
             );
         }
 
+        Keyword(If) if initial => {
+            try_pattern!(iterator, errors, "If parser", expressions::initial_if(syms, iterator));
+        }
+
         Keyword(If) => {
             try_pattern!(
                 iterator,
@@ -434,6 +512,10 @@ fn statement(
                 "Return parser",
                 ret::work(token, syms, iterator)
             );
+        }
+
+        Wild if !initial && matches!(iterator.peek(), Some(Common(t)) if t.kind == Sign) => {
+            try_pattern!(iterator, errors, "Ignored value parser", expressions::ignored(syms, iterator));
         }
 
         Wild => {

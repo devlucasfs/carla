@@ -34,6 +34,7 @@ impl From<&Token> for Loc {
 pub struct Diag {
     pub at: Option<Loc>,
     pub message: String,
+    pub warning: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,9 +122,14 @@ pub fn reading(path: &str) {
 
 /// Writes the error down and leaves. It only comes back when there is no probe.
 pub fn fail(message: &str) {
-    if with(|p| p.diags.push(Diag { at: p.here, message: message.to_string() })).is_some() {
+    if with(|p| p.diags.push(Diag { at: p.here, message: message.to_string(), warning: false })).is_some() {
         panic::resume_unwind(Box::new(Stop));
     }
+}
+
+/// Writes a warning down. Without a probe it does nothing, and gives `false`.
+pub fn warn(at: Loc, message: &str) -> bool {
+    with(|p| p.diags.push(Diag { at: Some(at), message: message.to_string(), warning: true })).is_some()
 }
 
 /// No parser took the statement that starts at `token`. The last error is of the parser that got
@@ -163,7 +169,7 @@ pub fn attempt<T>(f: impl FnOnce() -> T) -> Option<T> {
                     .or_else(|| why.downcast_ref::<&str>().copied())
                     .unwrap_or("panic");
                 let message = format!("the compiler doesn't understand this ({text})");
-                with(|p| p.diags.push(Diag { at: p.here, message }));
+                with(|p| p.diags.push(Diag { at: p.here, message, warning: false }));
             }
             None
         }
@@ -213,7 +219,9 @@ pub fn typed(name: &str, ty: &CarlaType) {
 /// Is the code that is being compiled of the user, and not of the libraries of Carla? The ones that
 /// come with it have no errors to look for one by one.
 pub fn in_user_code() -> bool {
-    with(|p| p.here).flatten().is_some_and(|at| {
-        !file_path(at.file).replace('\\', "/").contains("/.carla/libs/")
-    })
+    with(|p| p.here).flatten().is_some_and(|at| !is_library(at.file))
+}
+
+pub fn is_library(file: FileId) -> bool {
+    file_path(file).replace('\\', "/").contains("/.carla/libs/")
 }

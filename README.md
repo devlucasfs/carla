@@ -31,7 +31,14 @@ io.println(text);
 > [!WARNING]
 > **Carla is in alpha.** Expect breaking changes between versions, `TODO`s in the code and some debug messages in **Portuguese**. The documentation has a list of the known limitations.
 
-## What's new in 26.5, The System Expansion
+## What's new in 26.6
+
+- **`if` is a value:** `let kind := if age >= 18 : "adult" else "minor";`, anywhere that an expression goes.
+- **A result that nothing uses gives a warning,** and `_ = save(name);` ignores it on purpose.
+- **A `var` can take a name that is in use,** also with another type, so every `err` can be called `err`. The `defer`s of the old one run at that moment, and there is a warning, that **`unsafe!`** turns off.
+- **`let p := Person { 7, "Lucas" };`** builds a tuple without a group around it.
+
+### From 26.5, The System Expansion
 
 - **A standard library for real programs:** texts, regular expressions, mathematics, containers, files, allocators and [threads](#threads-and-atomics), on Linux, Windows, macOS and Android, without the C library.
 - **Hardware:** [one HAL](#the-same-program-on-three-boards) for the Arduino Uno, the ESP32 and the STM32F103, and drivers that work with any other.
@@ -104,6 +111,45 @@ negative code
 0 1 2 server error
 ```
 
+An `if` with an `else` is also a value, anywhere: only the branch that is chosen runs. A call whose result nothing uses gets a warning, and `_ =` says that it's on purpose.
+
+```carla
+int save = fn(c_strz name) { io.printf("saved %\n", name); 0 }
+
+-- in main
+let age := 17;
+let kind := if age >= 18 : "adult" else "minor";
+io.printf("% %\n", kind, 100 + if age > 12 { let extra := age * 2; extra } else { 0 });
+_ = save(kind);                     -- `save(kind);` gives a warning
+```
+
+```text
+minor 134
+saved minor
+```
+
+`if var` leaves the names of a tuple in the block, and the next one can take them again with another type. What a `defer` had for the old one is done at that moment. It gives a warning, that `unsafe!;` turns off for a file and `fn() unsafe! { }` for a function.
+
+```carla
+|int, c_strz| read_age = fn() { return 17, "no error"; }
+|int, bool| read_year = fn() { return 2026, false; }
+
+void show = fn() unsafe! {
+    if var age, err := read_age(); false {}
+    io.printf("% %\n", age, err);
+    if var year, err := read_year(); false {}          -- `err` is a `bool` from here
+    io.printf("% %\n", year, err);
+}
+
+-- in main
+show();
+```
+
+```text
+17 no error
+2026 0
+```
+
 ### Data and behavior
 
 Data is a tuple, with a layout that you can predict. `extend` adds functions to any type, without a vtable or a hidden field, and `%:#` prints any value.
@@ -153,7 +199,7 @@ extend Shape + Named for Box {
 extend Order for int { int compare = fn(self, int other) { self.* - other } }
 
 Square square_of = fn(int side) { return side,; }
-Box box_of = fn(int w, h) { return w, h; }
+Box box_of = fn(int w, h) { Box { w, h } }
 
 T biggest = fn<T: Order>(T a, T* b, T c) {
     let best := a;
@@ -314,7 +360,7 @@ void writer = fn(Post* p) {
     atomic! store(p->1, 1, .release);                 -- who sees the 1 also sees the 42
 }
 void count = fn(int* total, int from, int to) {
-    let _old := atomic! add(total, to - from, .monotonic);
+    _ = atomic! add(total, to - from, .monotonic);
 }
 
 -- in main

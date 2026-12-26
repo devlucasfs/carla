@@ -3,7 +3,7 @@ use crate::compiler::{
     nesting::Context::Common,
     node::Node::{self, Expression, STMTDefer},
     patterns::expressions,
-    scanner::Token,
+    scanner::{Token, TokenKind::{Sign, Wild}},
     symbols::Symbols,
 };
 
@@ -17,6 +17,14 @@ pub fn work(
         return Err(err);
     };
 
+    // `defer _ = file.close();`
+    if next.kind == Wild && matches!(iterator.peek(), Some(Common(t)) if t.kind == Sign) {
+        let Expression(value, _) = expressions::ignored(syms, iterator)? else {
+            return Err(err);
+        };
+        return Ok(STMTDefer(value));
+    }
+
     if !expressions::starts_with(&next.kind) {
         return Err(err);
     }
@@ -29,5 +37,6 @@ pub fn work(
         return Err("A defer is a comptime keyword, it value can't be returned".into());
     }
 
+    expressions::warn_unused(&expr, next);
     Ok(STMTDefer(expr))
 }

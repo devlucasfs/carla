@@ -333,6 +333,7 @@ impl Server {
 
     /// The file where an error is shown, and the error as the editor wants it.
     fn diagnostic(&self, error: &Value, entry: &str) -> (String, Value) {
+        let severity = error["severity"].as_u64().unwrap_or(1);
         let file = error["file"].as_str().unwrap_or(entry).to_string();
         let message = error["message"].as_str().unwrap_or_default();
         let line = error["line"].as_u64().unwrap_or(1).max(1) as usize;
@@ -344,7 +345,7 @@ impl Server {
             let end = text.find('\n').unwrap_or(text.len());
             let message = format!("{message}\n\n(in {file}:{line}:{column})");
             let range = range(&text, 0, end);
-            return (entry.into(), json!({"range": range, "severity": 1, "source": "carla", "message": message}));
+            return (entry.into(), json!({"range": range, "severity": severity, "source": "carla", "message": message}));
         }
 
         let text = self.text(&file).unwrap_or_default();
@@ -368,7 +369,7 @@ impl Server {
             None => (from, here().last().map_or(line_end, |t| t.end)),
         };
         let range = range(&text, from, to);
-        (file, json!({"range": range, "severity": 1, "source": "carla", "message": message}))
+        (file, json!({"range": range, "severity": severity, "source": "carla", "message": message}))
     }
 }
 

@@ -8,7 +8,7 @@ use crate::{
         scanner::{
             BitOp::OR,
             MathOp::Star,
-            PBB::Bracket,
+            PBB::{Brace, Bracket},
             Scanner, Token,
             TokenKind::{
                 self, BitOperator, Comma, Dot, Identifier, MathOperator, Note as NoteTok, Semi,
@@ -496,6 +496,19 @@ pub fn work(
     }
 
     parse_base(token, syms, iterator, true).map(Node::InternalType)
+}
+
+/// A type that is a whole statement. In `T { ... }` it isn't: that builds a value, which is an expression.
+pub fn alone(
+    token: &Token,
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+) -> Result<Node, String> {
+    let ty = work(token, syms, iterator)?;
+    match iterator.peek() {
+        Some(Context::Block(Brace, _)) => Err("a type with `{ ... }` is a value".into()),
+        _ => Ok(ty),
+    }
 }
 
 /// Parses a full type in any type position: `.[T; N]`, a tuple or a base type.

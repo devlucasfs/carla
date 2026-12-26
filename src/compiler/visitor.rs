@@ -18,7 +18,6 @@ macro_rules! last {
 pub fn infer_declaration(syms: &mut Symbols, prev: Option<&Node>, data: &Node) {
     let inferred = match data {
         Expression(expr, _) => Some(expr.expr().ty()),
-        Node::Conditional(c) => c.ty.clone(),
         _ => None,
     };
 
@@ -62,7 +61,12 @@ pub fn run(ctx: &Vec<Context>, syms: &mut Symbols) -> (Vec<Node>, Vec<probe::Loc
             }
 
             Common(token) => {
-                let data = patterns::handler(iterator, syms, &token).unwrap_or(Nop);
+                let initial = matches!(nodes.last(), Some(Node::Declaration(var)) if !var.hopeless);
+                let data = match initial {
+                    true => patterns::initial_value(iterator, syms, token),
+                    false => patterns::handler(iterator, syms, token),
+                }
+                .unwrap_or(Nop);
 
                 infer_declaration(syms, nodes.last(), &data);
                 nodes.push(data);

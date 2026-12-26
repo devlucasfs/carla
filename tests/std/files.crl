@@ -7,7 +7,7 @@ int main = fn() {
     let name := "carla_test_file.txt";
     io.printf("% %\n", file_exists(name), write_file(name, "one\ntwo\r\n\nlast"));
     if let text, ok := read_file(name); ok { io.printf("% %\n", ok, text.size()); text.deinit(); }
-    let f := file.open(name, FILE_APPEND); f.write(" and more\n"); f.close();
+    let f := file.open(name, FILE_APPEND); _ = f.write(" and more\n"); f.close();
     f = file.open(name, FILE_READ); io.printf("size % ok %\n", f.size(), f.ok());
     let r := reader.init(f, 4 as ulong); let line := ""::view();
     while r.read_line(&line) { io.printf("<%>", line); }
@@ -20,8 +20,8 @@ int main = fn() {
     f = file.open(name, FILE_READ); r = reader.init(f); let n := 0; let bad := 0;
     while r.read_line(&line) { n++; if !line.equals("line number something") { bad++; } }
     io.printf("lines % bad % size %\n", n, bad, f.size()); r.deinit(); f.close();
-    f = file.open(name, FILE_UPDATE); f.seek(5); f.write("NUMBER"); f.seek(0); let b := .[byte; 12] { 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte };
-    f.read(&b as byte*, 11 as ulong); io.printf("%\n", &b as c_strz); f.close();
+    f = file.open(name, FILE_UPDATE); _ = f.seek(5); _ = f.write("NUMBER"); _ = f.seek(0); let b := .[byte; 12] { 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte };
+    _ = f.read(&b as byte*, 11 as ulong); io.printf("%\n", &b as c_strz); f.close();
     io.printf("rename % % remove % %\n", rename_file(name, "carla_test_2.txt"), file_exists(name), remove_file("carla_test_2.txt"), remove_file("carla_test_2.txt"));
     io.printf("folder % % %\n", make_folder("carla_dir"), make_folder("carla_dir"), remove_folder("carla_dir"));
     if let _t, ok := read_file("nope"); true { io.printf("missing %\n", ok); }

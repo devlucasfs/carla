@@ -22,7 +22,7 @@ int main = fn() {
     let out := uart.init(115200 as uint32);
     constexpr(runa: arch == avr) { if !moves(0x46 as uint8*) { out.println("the timer is still"); } }     -- TCNT0
     out.print("ok "); out.print(safe(-5)); out.print(" "); out.println(safe(6)); out.flush();
-    check(-1);
+    _ = check(-1);
     out.println("never here");
     0
 }

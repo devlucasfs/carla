@@ -4,7 +4,7 @@ use crate::{
     compiler::scanner::{
         BinOP::{
             Different, Equals, Greater, GreaterEqual, IterConcat, IterConcatEq, Less, LessEqual,
-        }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{Atomic, NoPanic, Panic, Thread, Volatile,
+        }, BitOp::{AND, LSH, NOT, OR, RSH, XOR}, Keywords::{Atomic, NoPanic, Panic, Thread, Unsafe, Volatile,
             As, Break, Case, Concept, Const, Constexpr, Continue, Default, Defer, Else, Export, Extend, Extern, Fn, For, If, Let, Mut, Namespace, Reg, RegOk, Repeat, Return, SetSymbol, Switch, Syscall, Unfold, Using, Var, While,
         }, MathOp::{IntDiv, Minus, Mod, Plus, Slash, Star}, PBB::{Brace, Bracket, Paren}, TokenKind::{
             And, Arrow, Bang, BinaryLiteral, BinaryOperator, BitOperator, Bool, Close, Colon,
@@ -37,6 +37,7 @@ pub enum Keywords {
     Volatile,
     Panic,
     NoPanic,
+    Unsafe,
     Defer,
     Extern,
     Export,
@@ -228,6 +229,7 @@ fn is_keyword(identifier: &str) -> Option<Keywords> {
         "volatile!" => Some(Volatile),
         "panic!" => Some(Panic),
         "nopanic!" => Some(NoPanic),
+        "unsafe!" => Some(Unsafe),
         "set_symbol!" => Some(SetSymbol),
         "extend" => Some(Extend),
         "export" => Some(Export),

@@ -14,6 +14,7 @@ use crate::{
         panic,
         patterns::{
             concept_fn,
+            conditional::{self, Conditional},
             lambda::Arg,
             namespace,
             reg::{self, Loc, Slice},
@@ -23,7 +24,7 @@ use crate::{
             self,
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
-            Keywords::{As, Atomic, Fn as FnKw, Panic, Reg, RegOk, Syscall, Thread},
+            Keywords::{As, Atomic, Fn as FnKw, If, Panic, Reg, RegOk, Syscall, Thread},
             MathOp::{self, Minus},
             PBB::{Brace, Bracket, Paren},
             Token,
@@ -34,7 +35,7 @@ use crate::{
             },
         },
         symbols::{
-            Overload, Signature,
+            Overload, REDECLARED, Signature,
             Symbol::{self, BType, Const, ExternFunction, TypeAlias, UnfoldFunction, Variable},
             Symbols,
         },
@@ -195,6 +196,8 @@ pub enum Expr {
     /// The address (of this type) of a new place in the stack. With a name, the size of the place is the
     /// one of the biggest type that this parameter of a function with concepts has (see `concept_fn`).
     Room(Option<String>, CarlaType),
+    /// `if a : b else c`, or with blocks: it always has an `else`, and both branches have this type.
+    If(Box<Conditional>, CarlaType),
 }
 
 impl Expr {
@@ -223,6 +226,7 @@ impl Expr {
             | Expr::TempRef(_, t)
             | Expr::Pack(_, t)
             | Expr::Room(_, t)
+            | Expr::If(_, t)
             | Expr::Uninit(t) => t.clone(),
         }
     }
@@ -238,6 +242,58 @@ impl Expr {
                 | Expr::Boolean(..)
                 | Expr::Nil
         )
+    }
+
+    /// A constant, or an `if` that only chooses between them: it can still take another type.
+    pub fn is_literal(&self) -> bool {
+        match self {
+            Expr::If(c, _) => c.is_literal(),
+            _ => self.is_const(),
+        }
+    }
+
+    /// Is it so for any part of it? Of the blocks of an `if`, only their value is looked at.
+    pub fn any(&self, is: &dyn Fn(&Expr) -> bool) -> bool {
+        let all = |list: &[Expr]| list.iter().any(|e| e.any(is));
+        is(self)
+            || match self {
+                Expr::Call(_, args, _)
+                | Expr::Syscall(_, args, _)
+                | Expr::Machine(_, _, args, _)
+                | Expr::Pack(args, _) => all(args),
+                Expr::CallIndirect(callee, args, _) => callee.any(is) || all(args),
+                Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => x.any(is),
+                Expr::Binary(_, l, r, _) => l.any(is) || r.any(is),
+                Expr::If(c, _) => c.cond.expr().any(is) || c.values().into_iter().any(|v| v.any(is)),
+                _ => false,
+            }
+    }
+
+    /// Does an `if` run in any part of it?
+    pub fn has_if(&self) -> bool {
+        self.any(&|e| matches!(e, Expr::If(..)))
+    }
+
+    /// Does it read or point to one of these variables?
+    pub fn mentions(&self, names: &[String]) -> bool {
+        self.any(&|e| matches!(e, Expr::Var(name, _) | Expr::Pointer(name, _) if names.contains(name)))
+    }
+
+    /// The function whose value is lost if nothing uses this one, and the type of that value.
+    fn ignored_call(&self) -> Option<(String, CarlaType)> {
+        match self {
+            Expr::Call(name, _, ty) if !is_void(ty) => {
+                let name = abi::display_name(name);
+                // the symbol of a method doesn't say where the type ends
+                let known = !name.starts_with(abi::PREFIX);
+                Some((if known { format!("`{name}`") } else { "this call".into() }, ty.clone()))
+            }
+            Expr::CallIndirect(_, _, ty) if !is_void(ty) => Some(("this call".into(), ty.clone())),
+            Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) => x.ignored_call(),
+            Expr::Binary(_, l, r, _) => l.ignored_call().or_else(|| r.ignored_call()),
+            Expr::If(c, _) => c.values().into_iter().find_map(Expr::ignored_call),
+            _ => None,
+        }
     }
 }
 
@@ -312,6 +368,9 @@ pub enum StepOp {
     Pack(Vec<Operand>),
     Alloc,
     Room(Option<String>),
+    If(Box<Conditional>),
+    /// The value that a variable has now: Morgana only reads it where it's used.
+    Keep(Operand),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -381,7 +440,17 @@ fn emit(out: &mut Vec<Step>, ty: &CarlaType, op: StepOp) -> Operand {
 }
 
 fn lower_all(exprs: &[Expr], out: &mut Vec<Step>) -> Vec<Operand> {
-    exprs.iter().map(|e| lower(e, out)).collect()
+    (0..exprs.len()).map(|i| lower_before(&exprs[i], &exprs[i + 1..], out)).collect()
+}
+
+/// A variable is only read when it's used, and the block of an `if` that comes after it can change it:
+/// then its value is kept.
+fn lower_before(e: &Expr, after: &[Expr], out: &mut Vec<Step>) -> Operand {
+    let value = lower(e, out);
+    match e {
+        Expr::Var(_, t) if after.iter().any(Expr::has_if) => emit(out, t, StepOp::Keep(value)),
+        _ => value,
+    }
 }
 
 fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
@@ -399,7 +468,7 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
             emit(out, t, StepOp::Logical(*op, a, rhs_steps, b))
         }
         Expr::Binary(op, l, r, t) => {
-            let a = lower(l, out);
+            let a = lower_before(l, std::slice::from_ref(&**r), out);
             let b = lower(r, out);
             emit(out, t, StepOp::Binary(*op, a, b))
         }
@@ -446,6 +515,7 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
         Expr::RegSlice(..) => unreachable!("a bare reg slice is rejected by the parser"),
         Expr::Room(key, t) => emit(out, t, StepOp::Room(key.clone())),
         Expr::Uninit(t) => emit(out, t, StepOp::Alloc),
+        Expr::If(c, t) => emit(out, t, StepOp::If(c.clone())),
         literal => Operand::Const(literal.clone()),
     }
 }
@@ -485,7 +555,7 @@ fn is_fn_ref(t: &CarlaType) -> bool {
     t.to_string() == DEFAULT_FN_REF
 }
 
-fn is_void(t: &CarlaType) -> bool {
+pub fn is_void(t: &CarlaType) -> bool {
     !is_ptr(t) && matches!(morgana_of(t), Some(MorganaType::Void))
 }
 
@@ -827,6 +897,14 @@ fn type_binary(
 }
 
 fn adapt(lit: Expr, to: &CarlaType) -> Result<Expr, String> {
+    if let Expr::If(mut c, ty) = lit {
+        if !c.is_literal() {
+            return Ok(Expr::If(c, ty));
+        }
+        c.adapt(to)?;
+        let ty = c.ty.clone().unwrap_or(ty);
+        return Ok(Expr::If(c, ty));
+    }
     match (&lit, morgana_of(to)) {
         (Expr::Integer(v, _), Some(m)) if is_int(&m) => {
             check_fits(*v, to)?;
@@ -855,12 +933,32 @@ fn adapt(lit: Expr, to: &CarlaType) -> Result<Expr, String> {
     }
 }
 
+/// `nil`, or `nullptr`, which Norn writes as `0 as generic_ptr`: not yet a pointer to something.
+pub fn is_untyped_null(e: &Expr) -> bool {
+    match e {
+        Expr::Nil => true,
+        Expr::Cast(inner, ty) => {
+            ty.to_string() == "generic_ptr" && matches!(**inner, Expr::Integer(0, _) | Expr::Nil)
+        }
+        _ => false,
+    }
+}
+
+/// `adapt`, for a branch of an `if`, where `nil` also takes the type of the other one.
+pub fn adapt_branch(value: &Compiled, to: &CarlaType) -> Result<Compiled, String> {
+    let value = match value.expr().clone() {
+        null if is_ptr(to) && is_untyped_null(&null) => Expr::Cast(Box::new(Expr::Nil), to.clone()),
+        other => adapt(other, to)?,
+    };
+    Ok(Compiled::from_expr(value))
+}
+
 /// A literal where a float or an integer of more than 64 bits is expected (`float x = 1.5;`,
 /// `return 2;`) takes that type. Anything else comes back as it is, for the caller to check.
 pub fn adapt_float(value: &Compiled, to: &CarlaType) -> Compiled {
     match value {
-        Compiled::Const(e) if is_float_ty(to) || wide_int(to).is_some() => match adapt(e.clone(), to) {
-            Ok(e) => Compiled::Const(e),
+        _ if value.expr().is_literal() && (is_float_ty(to) || wide_int(to).is_some()) => match adapt(value.expr().clone(), to) {
+            Ok(e) => Compiled::from_expr(e),
             Err(e) => {
                 CompilerOutputs::fatal(e);
                 unreachable!()
@@ -965,7 +1063,7 @@ fn make_binary(op: BinOp, l: Expr, r: Expr, syms: &Symbols) -> Result<Expr, Stri
 
     let bool_ty = builtin(syms, DEFAULT_BOOL)?;
 
-    let (l, r) = match (l.is_const(), r.is_const()) {
+    let (l, r) = match (l.is_literal(), r.is_literal()) {
         (true, false) => (adapt(l, &r.ty())?, r),
         (false, true) => {
             let t = l.ty();
@@ -1795,6 +1893,10 @@ pub fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
             return adapt(arg.clone(), param).is_ok().then_some(2);
         }
         Expr::Nil if is_ptr(param) => return Some(1),
+        // as much as its most expensive branch
+        Expr::If(c, _) if c.is_literal() => {
+            return c.values().into_iter().map(|v| arg_cost(v, param)).collect::<Option<Vec<_>>>()?.into_iter().max();
+        }
         _ => {}
     }
 
@@ -2345,10 +2447,11 @@ pub fn starts_with(kind: &TokenKind) -> bool {
             | Keyword(Reg)
             | Keyword(RegOk)
             | Keyword(FnKw)
+            | Keyword(If)
             | DoubleColon
             | Dot
             | Bool(_)
-            | BitOperator(AND)
+            | BitOperator(AND | OR)
             | And
             | Integer(_)
             | Hexa(_)
@@ -2576,6 +2679,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
             DoubleColon => self.fn_address(),
             Keyword(FnKw) => self.fn_call(),
+            Keyword(If) => conditional::value(self.syms, self.it),
 
             MathOperator(Minus) => make_unary(UnOp::Neg, self.expr(bp::PREFIX)?),
             Bang => make_unary(UnOp::Not, self.expr(bp::PREFIX)?),
@@ -3429,7 +3533,7 @@ pub fn parse_place(
 /// Calls run again when a place is read AND written (`p[f()] += 1`), so they're refused there.
 fn has_side_effects(e: &Expr) -> bool {
     match e {
-        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) => true,
+        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) | Expr::If(..) => true,
         Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => {
             has_side_effects(x)
         }
@@ -3441,7 +3545,7 @@ fn has_side_effects(e: &Expr) -> bool {
 
 fn place_name(place: &Expr) -> String {
     match place {
-        Expr::Var(n, _) => format!("`{n}`"),
+        Expr::Var(n, _) => format!("`{}`", n.split(REDECLARED).next().unwrap_or(n)),
         _ => "this place".into(),
     }
 }
@@ -3552,6 +3656,72 @@ pub fn work(
         )),
         _ => Err("Expected ; or , after an expression, found a block `(...)`/`[...]`/`{...}`".into()),
     }
+}
+
+/// What a function returns isn't lost in silence: a statement that is only a call gets a warning, and
+/// `_ =` says that it's on purpose. The builtins (`@setfield(...);`) aren't functions of the program.
+/// `first` is the token it starts with. Was there something to say?
+pub fn warn_unused(value: &Compiled, first: &Token) -> bool {
+    if matches!(&first.kind, Identifier(id) if id.starts_with('@')) {
+        return false;
+    }
+    let Some((name, ty)) = value.expr().ignored_call() else {
+        return false;
+    };
+    let ty = ty.to_string();
+    super::warn(first, &format!("{name} returns a `{ty}` that nothing uses: ignore it with `_ = ...;`"));
+    true
+}
+
+/// An expression that is a whole statement, or the `initial` value of the declaration before it.
+pub fn statement(
+    token: &Token,
+    syms: &mut Symbols,
+    iterator: &mut ContextIterator<'_>,
+    initial: bool,
+) -> Result<Node, String> {
+    let node = work(token, syms, iterator)?;
+    if let (Expression(value, false), false) = (&node, initial) {
+        warn_unused(value, token);
+    }
+    Ok(node)
+}
+
+/// `_ = value;`, after the `_`: does what the value needs, and ignores it. It can also be `void`, for who
+/// doesn't know what it calls: `main` returns an `int` or nothing.
+pub fn ignored(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Node, String> {
+    it.next(); // the `=`
+    let value = parse(syms, it)?;
+    match it.next() {
+        None => {}
+        Some(Common(tk)) if tk.kind == Semi => {}
+        _ => return Err("Expected `;` after `_ = ...`".into()),
+    }
+    Ok(Expression(value, false))
+}
+
+/// The `if` that a declaration starts with (`let x := if ...;`), after the word. If it ends with a block,
+/// the `;` is optional, as in the `if` that is a statement.
+pub fn initial_if(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Node, String> {
+    let mut parser = Parser::new(syms, it);
+    let head = conditional::value(parser.syms, parser.it)?;
+    let end = parser.it.position();
+    let value = parser.continue_expr(head, 0)?;
+
+    match it.peek() {
+        Some(Common(tk)) if tk.kind == Semi => {
+            it.next();
+        }
+        _ => {
+            let whole = it.position() == end;
+            it.def(end - 1);
+            let braced = matches!(it.next(), Some(Block(Brace, _)));
+            if !(whole && braced) {
+                return Err("Expected `;` after the value of the declaration".into());
+            }
+        }
+    }
+    Ok(Expression(Compiled::from_expr(value), false))
 }
 
 // ---------------------------------------------------------------------------------------------

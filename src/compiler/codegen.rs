@@ -596,6 +596,45 @@ impl<'a> MorganaExpr<'a> {
                 (t, s.ty.clone())
             }
 
+            StepOp::Keep(op) => {
+                let (v, ty) = self.value(op)?;
+                match ty.to_morgana() {
+                    // reading a tuple gives its place, so it's copied from there
+                    irty @ MorganaType::Tuple(_) => {
+                        let Operand::Var(name) = op else { return Err("only a variable is kept".into()) };
+                        let (at, t) = (self.fresh(), self.fresh());
+                        self.line(morgana::ir_addr_of(&at, name));
+                        self.line(morgana::ir_deref(&t, &irty, &at));
+                        (t, ty)
+                    }
+                    irty => {
+                        let slot = fresh_name("t");
+                        self.line(ir_declare(&slot, &irty, &v));
+                        (slot, ty)
+                    }
+                }
+            }
+
+            StepOp::If(c) => {
+                let Some(mut inside) = self.flow.clone() else {
+                    return Err("an `if` can't be used here".into());
+                };
+                let place = fresh_name("t");
+                inside.alloc_dest(&place, &s.ty);
+                inside.conditional(self.syms, c, Some(place.clone()));
+                self.out.push_str(&inside.code);
+
+                match s.ty.to_morgana() {
+                    // reading a tuple gives its place
+                    MorganaType::Tuple(_) => (place, s.ty.clone()),
+                    _ => {
+                        let t = self.fresh();
+                        self.line(format!("{t} = load {place}"));
+                        (t, s.ty.clone())
+                    }
+                }
+            }
+
             StepOp::Alloc => {
                 let t = self.fresh();
                 self.line(morgana::ir_alloc(&t, &s.ty.to_morgana()));
@@ -824,6 +863,7 @@ impl Codegen {
                             );
                         }
 
+                        let outside = sym.set_unsafe(func.modifiers.unsafe_names);
                         let runner = match &func.run {
                             LambdaRunner::Scope(ctx) => visitor::work(&ctx, sym),
                             LambdaRunner::Expr(expr) => {
@@ -834,6 +874,7 @@ impl Codegen {
 
                         let mut cgen = Codegen::new(runner);
                         let body = cgen.function_body(sym, ret_ty, func.modifiers);
+                        sym.set_unsafe(outside);
 
                         if matches!(&func.run, LambdaRunner::Scope(_)) {
                             sym.pop_scope();
@@ -894,6 +935,7 @@ impl Codegen {
                         None => expr.clone(),
                     };
                     let expr = concept_fn::owned_value(&expr, morg.syms);
+                    morg.flow = self.flow(&expr);
                     let (result, ty) = morg.to_morgana(&expr);
 
                     // Solta o empréstimo de `sym` antes de mexer nele abaixo.
@@ -982,6 +1024,7 @@ impl Codegen {
 
                     morg.registers = self.registers.clone();
 
+                    morg.flow = self.flow(&expr);
                     let (result, ty) = morg.to_morgana(&expr.clone());
 
                     morgana::write(self, &morg.out);
@@ -1007,54 +1050,15 @@ impl Codegen {
                             if let Some(want) = &want {
                                 require(expressions::same_float(&ty, want));
                             }
-                            self.emit(morgana::ir_store(&dest, &result));
-                        }
-                    }
-                }
-
-                (Declaration(decl), Some(Node::Conditional(c))) => {
-                    let c = c.clone();
-                    self.nodes.remove(0);
-
-                    let Some(ty) = c.ty.clone() else {
-                        CompilerOutputs::fatal(format!(
-                            "`{}` needs a value, but this `if` has none (it needs an `else`, and both branches must end in an expression without `;`)",
-                            decl.identifier
-                        ));
-                        unreachable!();
-                    };
-
-                    if let Some(tty) = &decl._type {
-                        let (x, y) = (
-                            tty.as_ref().to_string(),
-                            ty.to_string(),
-                        );
-
-                        if x != y {
-                            CompilerOutputs::fatal(format!(
-                                "You defined {} as a {x} but was found {y}",
-                                decl.identifier
-                            ));
-                        }
-                    }
-
-                    self.alloc_dest(&decl.identifier, &ty);
-                    self.conditional(
-                        sym,
-                        &c,
-                        Some(decl.identifier.clone()),
-                    );
-
-                    match &decl._type {
-                        Some(tty) => {
-                            ensure_symbol(sym, &decl.identifier, tty)
-                        }
-                        None => {
-                            sym.erase(&decl.identifier);
-                            sym.push(
-                                &decl.identifier,
-                                Variable(Some(Box::new(ty)), true, false),
-                            );
+                            match ty.to_morgana() {
+                                // `store` is only for numbers: a tuple goes through its address
+                                ty @ MorganaType::Tuple(_) => {
+                                    let at = fresh_name("a");
+                                    self.emit(morgana::ir_addr_of(&at, &dest));
+                                    self.emit(morgana::ir_store_deref(&ty, &at, &result));
+                                }
+                                _ => self.emit(morgana::ir_store(&dest, &result)),
+                            }
                         }
                     }
                 }
@@ -1173,6 +1177,7 @@ impl Codegen {
 
                     morg.registers = self.registers.clone();
 
+                    morg.flow = self.flow(&expr);
                     let (result, ty) = morg.to_morgana(&expr.clone());
 
                     morgana::write(self, &morg.out);
@@ -1469,6 +1474,21 @@ impl Codegen {
         }
     }
 
+    /// Other variables took the names of these: what this block had for the end with them is done now, and
+    /// only once. The new ones already have their values, which can come from the old ones.
+    fn end_replaced(&mut self, sym: &mut Symbols, names: &[String]) {
+        if names.is_empty() || !self.defers.iter().any(|d| d.expr().mentions(names)) {
+            return;
+        }
+        self.after_panics(sym);
+        while let Some(at) = self.defers.iter().rposition(|d| d.expr().mentions(names)) {
+            // the ones that are left still run if this one panics
+            let defer = self.defers.remove(at);
+            self.eval(sym, &defer);
+            self.after_panics(sym);
+        }
+    }
+
     /// What goes before leaving the function: the defers of this block and of the ones around it.
     fn leave(&mut self, sym: &mut Symbols) {
         let defers = [&self.outer_defers[..], &self.defers[..]].concat();
@@ -1509,16 +1529,8 @@ impl Codegen {
     }
 
     fn alloc_dest(&mut self, name: &str, ty: &CarlaType) {
-        let irty = ty.to_morgana();
-
-        if matches!(irty, MorganaType::Tuple(_)) {
-            CompilerOutputs::fatal(
-                "an `if` that produces a struct/tuple value is not supported yet (`store` is scalar only)",
-            );
-        } else {
-            self.emit(morgana::ir_alloc(name, &irty));
-            self.dests.insert(name.to_string(), ty.clone());
-        }
+        self.emit(morgana::ir_alloc(name, &ty.to_morgana()));
+        self.dests.insert(name.to_string(), ty.clone());
     }
 
     /// A value that goes in a tuple. `pack` looks at the sign, and the result of a comparison
@@ -1548,6 +1560,7 @@ impl Codegen {
 
         morg.registers = self.registers.clone();
 
+        morg.flow = self.flow(expr);
         let (value, ty) = morg.to_morgana(expr);
 
         morgana::write(self, &morg.out);
@@ -1560,6 +1573,25 @@ impl Codegen {
         self.as_name(&value, &ty)
     }
 
+    /// The generator of a block that is in this one.
+    fn inner(&self, nodes: &[Node]) -> Codegen {
+        Codegen {
+            extending: self.extending.clone(),
+            loops: self.loops.clone(),
+            ret: self.ret.clone(),
+            end: self.end.clone(),
+            outer_defers: [&self.outer_defers[..], &self.defers[..]].concat(),
+            dests: self.dests.clone(),
+            registers: self.registers.clone(),
+            ..Codegen::new(nodes.to_vec())
+        }
+    }
+
+    /// What the `if`s of an expression need to know of the function, when it has any.
+    fn flow(&self, expr: &Compiled) -> Option<Box<Codegen>> {
+        expr.expr().has_if().then(|| Box::new(self.inner(&[])))
+    }
+
     fn sub(
         &self,
         sym: &mut Symbols,
@@ -1567,16 +1599,8 @@ impl Codegen {
         scoped: bool,
         value_to: Option<String>,
     ) -> String {
-        let mut cg = Codegen::new(nodes.to_vec());
-
-        cg.extending = self.extending.clone();
-        cg.loops = self.loops.clone();
+        let mut cg = self.inner(nodes);
         cg.value_to = value_to;
-        cg.ret = self.ret.clone();
-        cg.end = self.end.clone();
-        cg.outer_defers = [&self.outer_defers[..], &self.defers[..]].concat();
-        cg.dests = self.dests.clone();
-        cg.registers = self.registers.clone();
 
         if scoped {
             sym.push_scope();
@@ -1598,16 +1622,8 @@ impl Codegen {
         cont: String,
         brk: String,
     ) -> String {
-        let mut cg = Codegen::new(nodes.to_vec());
-
-        cg.extending = self.extending.clone();
-        cg.loops = self.loops.clone();
+        let mut cg = self.inner(nodes);
         cg.loops.push((cont, brk));
-        cg.ret = self.ret.clone();
-        cg.end = self.end.clone();
-        cg.outer_defers = [&self.outer_defers[..], &self.defers[..]].concat();
-        cg.dests = self.dests.clone();
-        cg.registers = self.registers.clone();
 
         sym.push_scope();
 
@@ -1692,6 +1708,7 @@ impl Codegen {
 
         if let Some(b) = &c.init {
             self.bind(sym, b);
+            self.end_replaced(sym, &b.replaced);
         }
 
         if c.init.is_none() {

@@ -4,7 +4,7 @@ pub const KEYWORDS: &[&str] = &[
     "as", "atomic!", "break", "case", "concept", "const", "constexpr", "continue", "default", "defer", "else",
     "export", "extend", "extern", "false", "fn", "for", "if", "let", "mut", "namespace", "nil",
     "nopanic!", "our", "panic!", "reg", "reg_ok", "repeat", "return", "self", "set_symbol!", "sizeof", "switch",
-    "syscall!", "thread!", "true", "unfold", "using", "var", "volatile!", "where", "while",
+    "syscall!", "thread!", "true", "unfold", "unsafe!", "using", "var", "volatile!", "where", "while",
 ];
 
 /// Name, how it is used and what it does.

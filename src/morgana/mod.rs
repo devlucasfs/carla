@@ -60,6 +60,8 @@ pub struct MorganaExpr<'a> {
     pub out: String,
     pub tmp: usize,
     pub allow_bind: bool,
+    /// The function around it, for the `if`s that are in the expression.
+    pub flow: Option<Box<Codegen>>,
 }
 
 pub trait MorganaGenerator<T> {
@@ -77,7 +79,8 @@ impl<'a> MorganaExpr<'a> {
             registers: HashMap::new(),
             register_steps: HashMap::new(),
             result_register: None,
-            allow_bind: false
+            allow_bind: false,
+            flow: None,
         }
     }
 }

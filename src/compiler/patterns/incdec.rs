@@ -30,7 +30,8 @@ pub fn parse(
         return Err(format!("Expected a variable before ++/--, found {:?}", token.kind));
     };
 
-    let Some(sym) = syms.lookup(id) else {
+    let name = syms.resolve(id).unwrap_or_else(|| id.clone());
+    let Some(sym) = syms.lookup(&name) else {
         return Err(format!("unknown symbol: '{id}'"));
     };
 
@@ -54,7 +55,7 @@ pub fn parse(
     };
 
     Ok(IncDec {
-        name: id.clone(),
+        name,
         ty,
         increment,
     })

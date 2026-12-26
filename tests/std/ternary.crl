@@ -1,0 +1,122 @@
+..@import("basic");
+const io := @import("stdio");
+
+const DEBUG := false;
+const LEVEL := if DEBUG : 3 else 7;
+
+using Point = |int, int|;
+concept Order = T where (int) T.compare(T);
+extend Order for int { int compare = fn(self, int other) { self.* - other } }
+extend Point { int first = fn(self) { self->0.* } }
+extend Order for Point { int compare = fn(self, Point other) { let o := other; self->0.* - (&o)->0.* } }
+
+int say = fn(int x) { io.printf("say(%) ", x); x }
+void shout = fn(int x) { io.printf("shout(%) ", x); }
+bool yes = fn() { io.printf("yes "); true }
+|int, bool| halves = fn(int x) { return x / 2, x % 2 == 0; }
+int sum_of = fn(int a, b, c) { a * 10000 + b * 100 + c }
+int firsts = fn(Point a, b) { .(&a)->0.* * 1000 + (&b)->0.* }
+Point make = fn(int x) { return x, 2; }
+int odd = fn(int x) { if x % 2 == 0 { panic!("even"); } x }
+
+int size = fn(byte x) { 1 }
+int size = fn(int64 x) { 8 }
+
+int sign = fn(int n) { if n < 0 : -1 else if n == 0 : 0 else 1 }
+int sign_of = fn(int n) { return if n < 0 : -1 else if n == 0 { 0 } else 1; }
+int arrow = fn(int n) -> if n > 0 : n else -n;
+c_strz name = fn(int n) { switch n { case 1: if DEBUG : "one!" else "one" default: if n > 9 : "big" else "small" } }
+T smallest = fn<T: Order>(T a, T b) { if a.compare(b) < 0 : a else b }
+int by_opaque = fn<T: Order>(T a, T b, T c) { .(if a.compare(b) < 0 : a else b)::compare(if a.compare(c) < 0 : a else c) }
+int early = fn(int n) { defer _ = say(99); 10 + if n > 5 { return 1; 0 } else { n } }
+int safe = fn(int n) nopanic! { defer _ = say(50); 5 + if n > 0 : odd(n) else 100 }
+int look = fn(int* n) volatile! { let a := if n.* > 0 : n.* else 0; a + n.* }
+
+void nothing = fn(int n) {
+    if n > 0 : shout(1) else shout(2);
+    if n > 0 : shout(3) else : shout(4);
+    if n > 1 : shout(5) else if n > 0 : shout(6) else shout(7);
+    if n > 0 : _ = say(8); else : _ = say(9);
+    _ = if n > 0 : say(10) else say(11);
+    io.println("");
+}
+
+@_start
+int main = fn() {
+    let n := 3;
+
+    -- declarations
+    let a := if n > 2 : 1 else 2;
+    let b := if n > 5 : 1 else : 2;
+    let c := if n > 5 { let t := n * 2; t + 1 } else { n };
+    int d = if n > 5 : 1 else if n > 2 : 20 else 30;
+    let block := if n == 3 { 1 } else { 2 }
+    float half_pi = if n > 2 : 1.5 else 3;
+    io.printf("% % % % % %\n", a, b, c, d, block, half_pi);
+
+    -- anywhere
+    io.printf("% % %\n", if n > 2 : "many" else "few", (if n > 5 : 1 else 2) + 10, 10 + if n > 5 : 1 else 2 + 3);
+    a = if a == 1 : a + 1 else 0;
+    a += if a == 2 : 40 else 0;
+    let list := .[int; 3] { if n > 2 : 7 else 8, 8, if n > 5 { 1 } else { 9 } };
+    io.printf("% % % %\n", a, list[if n > 2 : 0 else 1], list[2], if if n > 2 : true else false : "in" else "out");
+    while if n > 0 : yes() else false { n--; }
+    io.println("");
+    n = 3;
+
+    -- only one branch runs, and in its turn
+    let r := say(1) + (if n > 2 : say(2) else say(3)) * say(4);
+    io.printf("= %\n", r);
+    let before := n + if n > 0 { n = 100; n } else 0;
+    io.printf("% %\n", before, n);
+    let q := &n;
+    n = 3;
+    let through := q.* + if n > 0 { q.* = 50; n } else 0;
+    let twice := n * 2 + if n > 0 { n = 1; n } else 0;
+    io.printf("% % % %\n", through, twice, n, sum_of(n, if n > 0 { n = 8; n } else 0, n));
+    let pair := make(1);
+    io.printf("%\n", firsts(pair, if n > 0 { pair = make(100); pair } else pair));
+    n = 3;
+
+    -- literals take the type of the other branch, or of where they go
+    let small := 100 as byte;
+    let same := if n > 5 : small else 7;
+    small = if n > 2 : 9 else 10;
+    let sum := small + if n > 2 : 1 else 2;
+    let p := if n > 5 : &n else nullptr;
+    io.printf("% % % % %\n", same, small, sum, p == nullptr, size(if n > 2 : small else 1));
+    let wide := if n > 2 : 2 as int256 else 3;
+    let real := if n > 2 : 1 else 2.5;
+    io.printf("% % %\n", wide << 100, real, LEVEL);
+
+    -- tuples, bindings and concepts
+    let point := if n > 2 : Point { 1, 2 } else Point { 3, 4 };
+    let other := if n > 5 : point else Point { 5, 6 };
+    let copy := if n > 2 : point else other;
+    let at := &copy;
+    at->0.* = 50;
+    let split := if let h, ok := halves(n * 2); ok : h else -1;
+    io.printf("% % % % %\n", point.first(), other.first(), copy.first(), split, firsts(copy, other));
+    io.printf("% % %\n", smallest(4, 3), smallest(point, other)::first(), by_opaque(2, 3, 1));
+
+    -- functions
+    io.printf("% % % % % %\n", sign(-9), sign(0), sign(9), sign_of(-9), sign_of(0), sign_of(9));
+    io.printf("% % % % %\n", arrow(-4), arrow(4), name(1), name(5), name(50));
+    io.printf("%\n", early(3));
+    io.printf("%\n", early(9));
+    io.printf("%\n", safe(3));
+    io.printf("%\n", safe(0));
+    io.printf("%\n", safe(4));
+    io.printf("%\n", look(&n));
+
+    -- a value that nobody wants
+    _ = say(5);
+    _ = say(6) + 1;
+    _ = halves(3);
+    _ = shout(0);
+    _ = atomic! add(&n, 1);
+    io.printf("%\n", n);
+    nothing(1);
+    nothing(0);
+    0
+}

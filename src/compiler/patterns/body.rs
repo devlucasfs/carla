@@ -5,9 +5,9 @@ use crate::{
         node::Node::{self, Declaration, Expression, STMTReturnVoid},
         patterns::{self, expressions},
         scanner::{
-            Keywords::Else,
+            Keywords::{Else, If},
             PBB::{Brace, Paren},
-            TokenKind::{Colon, Comma, Identifier, Keyword, Semi, Wild},
+            TokenKind::{Colon, Comma, Dot, Identifier, Keyword, Semi, Wild},
         },
         symbols::{
             Symbol::{BType, TypeAlias},
@@ -32,7 +32,7 @@ pub struct Body {
 }
 
 /// `allow_else`: an inline expression may be ended by a following `else` instead of `;`
-/// (`if a : 1 else 2;`). The `else` is left in the iterator for the caller.
+/// (`if a : f() else g();`). The `else` is left in the iterator for the caller.
 pub fn work(
     syms: &mut Symbols,
     it: &mut ContextIterator<'_>,
@@ -53,7 +53,8 @@ pub fn work(
     }
 }
 
-fn inline(
+/// A body after its `:`.
+pub fn inline(
     syms: &mut Symbols,
     it: &mut ContextIterator<'_>,
     allow_else: bool,
@@ -61,16 +62,20 @@ fn inline(
     let err = "Expected a statement or an expression after `:`";
 
     // A name that is a type starts a declaration (`int x = ...`), not an expression.
+    // `T { ... }` and `T.f()` are expressions.
     // `find` (not `lookup`): the type may be a sibling of the namespace we are in.
+    let value_of_type =
+        matches!(it.peek_nth(1), Some(Block(Brace, _))) || matches!(it.peek_nth(1), Some(Common(tk)) if tk.kind == Dot);
     let is_expr = match it.peek() {
         None => return Err(err.into()),
         Some(Block(Paren, _)) => true,
         Some(Block(..)) => false,
         Some(Common(tk)) => {
             expressions::starts_with(&tk.kind)
+                && tk.kind != Keyword(If)
                 && !matches!(
                     &tk.kind,
-                    Identifier(id) if matches!(syms.find(id), Some(BType(_) | TypeAlias(_)))
+                    Identifier(id) if !value_of_type && matches!(syms.find(id), Some(BType(_) | TypeAlias(_)))
                 )
         }
     };
@@ -102,11 +107,15 @@ fn inline(
         });
     }
 
+    let first = it.peek();
     let compiled = expressions::parse(syms, it)?;
     let node = match it.peek() {
         Some(Common(tk)) if allow_else && tk.kind == Keyword(Else) => Expression(compiled, true),
         Some(Common(tk)) if matches!(tk.kind, Semi | Comma) => {
             it.next();
+            if let Some(Common(first)) = first {
+                expressions::warn_unused(&compiled, first);
+            }
             Expression(compiled, false)
         }
         None => Expression(compiled, true),

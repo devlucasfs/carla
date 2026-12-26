@@ -1,0 +1,11 @@
+1 text | 2 22 text | in 22 220 | 22 224
+open(1) open(2) [ after(1) open(3) close(1) ] using(3) close(3) close(2) last
+text text bye(0) 100 text bye(1) 101 text bye(2) 102 text 11
+bye(1) 1
+bye(2) bye(3) 2
+bye(3) bye(4) 4
+bye(7) bye(4) 5
+bye(7) 0
+0 1 2 bye(9) 3
+3 text 3
+2.5 40

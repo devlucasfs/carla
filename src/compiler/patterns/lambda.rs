@@ -10,7 +10,7 @@ use crate::{
         },
         probe::{self, What},
         scanner::{
-            Keywords::{Mut, NoPanic, Volatile},
+            Keywords::{Mut, NoPanic, Unsafe, Volatile},
             PBB::{Brace, Paren},
             Token,
             TokenKind::{Arrow, Comma, Identifier, Keyword, Semi, Wild},
@@ -38,13 +38,15 @@ pub struct Arg {
     pub variadic: Option<Variadic>,
 }
 
-/// What goes between the parameters and the body: `fn(int x) volatile! nopanic! { ... }`.
+/// What goes between the parameters and the body: `fn(int x) volatile! nopanic! unsafe! { ... }`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Modifiers {
     /// Each access to the memory is done, and in the order it's written.
     pub volatile: bool,
     /// A `panic!` in it, or in what it calls, only makes it return zero.
     pub nopanic: bool,
+    /// A `var` can take the name of another variable without a warning.
+    pub unsafe_names: bool,
 }
 
 pub fn modifiers(iterator: &mut ContextIterator<'_>) -> Result<Modifiers, String> {
@@ -53,6 +55,7 @@ pub fn modifiers(iterator: &mut ContextIterator<'_>) -> Result<Modifiers, String
         let (flag, name) = match iterator.peek() {
             Some(Common(t)) if t.kind == Keyword(Volatile) => (&mut found.volatile, "volatile!"),
             Some(Common(t)) if t.kind == Keyword(NoPanic) => (&mut found.nopanic, "nopanic!"),
+            Some(Common(t)) if t.kind == Keyword(Unsafe) => (&mut found.unsafe_names, "unsafe!"),
             _ => return Ok(found),
         };
         if std::mem::replace(flag, true) {

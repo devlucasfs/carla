@@ -2,6 +2,7 @@ use std::{
     backtrace::Backtrace,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -23,6 +24,9 @@ use crate::{
 
 type Stack<T> = Vec<T>;
 
+/// Between the name of a variable that took the place of another and its number (see `redeclare`).
+pub const REDECLARED: &str = "__again";
+
 /// The names of a scope, in the order that they were declared. What was erased leaves a hole, so
 /// the position of the others doesn't change.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -30,6 +34,9 @@ struct Scope {
     names: Vec<Option<(String, Symbol)>>,
     /// Where the first one with each name is.
     first: HashMap<String, usize>,
+    /// The variables that took the name of another one, and what they are called in the generated code.
+    /// The first one is still there, with its type: a `defer` or a pointer can use it.
+    redeclared: HashMap<String, String>,
 }
 
 impl Scope {
@@ -131,6 +138,9 @@ pub struct Symbols {
     loops: usize,
     overloads: HashMap<String, Vec<Overload>>,
     exporting: bool,
+    /// Is the function that is being compiled `unsafe!`? And the files that are.
+    unsafe_function: bool,
+    unsafe_files: HashSet<FileId>,
     /// Symbol aliases. The key is the name as it is declared (already mangled with the
     /// current namespace, like any other symbol): key -> (scope index, real symbol name).
     aliases: HashMap<String, (usize, String)>,
@@ -597,7 +607,27 @@ impl Symbols {
         }
     }
 
+    /// A new variable `id`, in the place of another one that has the name. Returns its real name, and the
+    /// one that it takes the place of, if that was of this same scope.
+    pub fn redeclare(&mut self, id: &str, ty: &CarlaType) -> (String, Option<String>) {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+        let top = self.stack.len().saturating_sub(1);
+        let old = self.resolve(id).filter(|old| self.scope_depth_of(old) == Some(top));
+        let real = format!("{id}{REDECLARED}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        self.push(&real, Symbol::Variable(Some(Box::new(ty.clone())), true, false));
+        if let Some(scope) = self.stack.last_mut() {
+            scope.redeclared.insert(id.to_string(), real.clone());
+        }
+        (real, old)
+    }
+
     pub fn resolve(&self, id: &str) -> Option<String> {
+        let depth = self.stack.iter().rposition(|scope| scope.redeclared.contains_key(id));
+        if let Some(depth) = depth.filter(|d| self.depth_of(id).is_none_or(|own| *d >= own)) {
+            return self.stack[depth].redeclared.get(id).cloned();
+        }
+
         let mut best: Option<(usize, String)> = None;
         let consider = |name: String, best: &mut Option<(usize, String)>| {
             if let Some(depth) = self.depth_of(&name) {
@@ -771,6 +801,21 @@ impl Symbols {
         let out = f(self);
         self.pop_scope();
         out
+    }
+
+    /// Says if the next function is `unsafe!`, and returns what the one before was.
+    pub fn set_unsafe(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.unsafe_function, on)
+    }
+
+    /// `unsafe!;` in the file that is being compiled.
+    pub fn mark_unsafe_file(&mut self) {
+        self.unsafe_files.insert(self.modules.file());
+    }
+
+    /// Can a `var` take the name of another variable without a warning?
+    pub fn is_unsafe(&self) -> bool {
+        self.unsafe_function || self.unsafe_files.contains(&self.modules.file())
     }
 
     pub fn mark_export(&mut self) {

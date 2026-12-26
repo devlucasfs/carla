@@ -1,0 +1,32 @@
+..@import("basic");
+const io := @import("stdio");
+using Point = |int, int|;
+using Named = |c_strz `id:"name"`, Point `id:"at"`|;
+namespace geo { using Dot = |byte, bool|; Dot dot = fn() { Dot { 9, true } } }
+extend Point { Point make = fn(int x, y) { Point { x, y } }  int sum = fn(self) { self->0.* + self->1.* } }
+Point tail = fn(int n) { if n > 0 : Point { n, 1 } else Point { 0, 0 } }
+Point early = fn(int n) { if n > 0 { return Point { n, 2 }; } Point { 7, 7 } }
+Point arrow = fn(int n) -> Point { n, 3 };
+Point pick = fn(int n) { switch n { case 1: Point { 1, 1 } default: Point { 2, 2 } } }
+|int, bool| anon = fn() { |int, bool| { 5, true } }
+int take = fn(Point p) { p.sum() }
+
+@_start
+int main = fn() {
+    let p := Point { 3, 4 };
+    Point q = Point { 5, 6 };
+    let t := |int, int| { 1, 2 };
+    let old := .(Point { 8, 9 });
+    let n := Named { "a", Point { 1, 2 } };
+    let d := geo.Dot { 4, false };
+    let e := geo.dot();
+    let s := Point { 1, 2 }::sum();
+    let arr := .[Point; 2] { Point { 1, 2 }, Point { 3, 4 } };
+    let block := { Point -> Point { 6, 6 } };
+    let c := if s > 2 { Point { 1, 9 } } else { Point { 2, 9 } };
+    p = Point { 30, 40 };
+    let tp := &t;
+    io.printf("% % % % % % % %\n", p.sum(), q.sum(), tp->1.*, old.sum(), (&n)->0.*, (&d)->0.*, (&e)->0.*, s);
+    io.printf("% % % % % % % % % %\n", arr[1].sum(), block.sum(), c.sum(), tail(4)::sum(), early(1)::sum(), early(0)::sum(), arrow(4)::sum(), pick(1)::sum(), take(Point { 2, 3 }), Point.make(1, 1)::sum());
+    0
+}

@@ -11,6 +11,11 @@ impl CompilerOutputs {
         println!("{}: {}", "[Carla LOG]".green().bold(), text.to_string());
     }
 
+    /// The program still compiles.
+    pub fn warn<T: ToString>(text: T) {
+        println!("{}: {}", "[Carla WARN]".yellow().bold(), text.to_string());
+    }
+
     pub fn fatal<T: ToString>(text: T) {
         probe::fail(&text.to_string());
         println!("{}: {}", "[Carla FAIL]".red().bold(), text.to_string());
