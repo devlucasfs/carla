@@ -1,60 +1,8 @@
 const io := @import("stdio");
-..@import("json");
-..@import("reflect");
-
-using Address = |
-    string `json:"street"`,
-    uint16 `json:"number"`
-|;
-
-using Person = |
-    int     `id:"id" json:"user_id"`,
-    string  `id:"name"`,
-    byte    `id:"age"`,
-    float64 `id:"height"`,
-    Address `json:"address"`
-|;
-
-void show = fn(c_strz title, Person* p) {
-    let text := @json(p);               -- value -> JSON
-    io.printf("%: %\n", title, text);
-    text.deinit();
-}
-
--- The name of the member only exists at run time, like FieldByName(name).Set(v) in Go
-void set_age = fn(Person* p, c_strz name, byte value) {
-    if @setfield(p, "id", name, value) { io.printf("set %: ok\n", name); }
-    else { io.printf("set %: there is no such byte\n", name); }
-}
-
-void load = fn(c_strz text) {
-    if let p, ok, error, at := @json(text, Person); ok {
-        show("read", &p);
-        io.printf("%:#\n", p);                  -- the value as Carla writes it
-
-        set_age(&p, "age", 30 as byte);
-        set_age(&p, "agee", 30 as byte);
-        @setfield(&p, "id", "height", 1.80);    -- a literal name is checked by the compiler
-
-        let ptr := &p;
-        @field(ptr, 0) += 1;                    -- by position
-
-        show("changed", &p);
-        @jsonfree(&p);
-    } else {
-        io.printf("byte %: %\n", at, error);
-    }
-}
 
 @_start
+int abc  = fn() -> 123;
 int main = fn() {
-    io.printf("Person is a % with % members\n", @kind(Person), @fieldcount(Person));
-
-    let empty := @zero(Person);
-
-    show("zero", &empty);
-
-    load("{\"name\": \"Lucas\", \"age\": 17, \"height\": 1.75, \"user_id\": 7, \"address\": {\"street\": \"Main St\", \"number\": 12}}");
-    load("{\"name\": \"Lucas\", \"age\": 300}");
+    _ = abc();
     0
 }

@@ -10,7 +10,7 @@ use crate::compiler::{
         Token,
         TokenKind::{Colon, Comma, Identifier, Keyword},
     },
-    symbols::{Symbol, Symbols},
+    symbols::{Symbol, Symbols, variable_name},
     visitor,
 };
 
@@ -57,7 +57,7 @@ pub fn work(
                     let Identifier(name) = &id_tk.kind else {
                         return Err("Expected variable name after `case let`".into());
                     };
-                    binding = Some(name.clone());
+                    binding = Some(variable_name(name));
                     probe::declare(What::Variable, id_tk, Some(&expr.expr().ty()), syms);
                 } else {
                     patterns.push(expressions::parse(syms, &mut sub)?);

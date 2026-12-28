@@ -12,18 +12,29 @@ ulong read_n = fn() {
     value
 }
 
-ulong lower_bound = fn(ulong* a, ulong size, ulong x) {
-    let low := 0 as ulong;
-    let high := size;
-    while low < high {
-        let middle := .(low + high) / 2;
-        if a[middle] < x {
-            low = middle + 1;
-        } else {
-            high = middle;
+-- 16 searches at a time: while one waits for the memory, the others go on
+ulong places = fn(ulong* a, ulong size, ulong* x, ulong* low, ulong many) {
+    let k := 0 as ulong;
+    while k < 16 { low[k] = 0; k++; }
+    let left := size;
+    while left > 1 {
+        let half := left / 2;
+        k = 0;
+        while k < 16 {
+            let at := low[k];
+            if a[at + half - 1] < x[k] { at += half; }
+            low[k] = at;
+            k++;
         }
+        left -= half;
     }
-    low
+    let total := 0 as ulong;
+    k = 0;
+    while k < many {
+        total += low[k] + .(.(a[low[k]] < x[k]) as ulong);
+        k++;
+    }
+    total
 }
 
 ulong solve = fn(ulong n) {
@@ -34,13 +45,20 @@ ulong solve = fn(ulong n) {
         a[i] = i * 2048;
         i++;
     }
+    let x := alloc(128) as ulong*;
+    let low := alloc(128) as ulong*;
     let total := 0 as ulong;
     let seed := 42 as ulong;
     i = 0 as ulong;
     while i < n {
-        seed = .(seed * 1103515245 + 12345) % 2147483648;
-        total += lower_bound(a, size, seed);
-        i++;
+        let many := 0 as ulong;
+        while many < 16 && i + many < n {
+            seed = .(seed * 1103515245 + 12345) % 2147483648;
+            x[many] = seed;
+            many++;
+        }
+        total += places(a, size, x, low, many);
+        i += 16;
     }
     total
 }

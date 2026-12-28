@@ -35,9 +35,9 @@ use crate::{
             },
         },
         symbols::{
-            Overload, REDECLARED, Signature,
+            Overload, Signature,
             Symbol::{self, BType, Const, ExternFunction, TypeAlias, UnfoldFunction, Variable},
-            Symbols,
+            Symbols, variable_name, written_name,
         },
         wide::{self, Big},
     },
@@ -2300,7 +2300,14 @@ fn any_slot(syms: &Symbols, value: Expr) -> Result<(Expr, CarlaType), String> {
     }
 
     let slot = ty.pointer_to();
-    Ok((Expr::TempRef(Box::new(value), slot.clone()), slot))
+    let at = Expr::TempRef(Box::new(value), slot.clone());
+
+    if crate::compiler::charsert::word_bits() != 64 {
+        let wide = reg::int_type(syms, 64, false)?;
+        return Ok((make_cast(at, wide.clone(), syms)?, wide));
+    }
+
+    Ok((at, slot))
 }
 
 /// `"<type name>"::to_string()`: the `string` that names the type of a `[]any` value. After its NUL
@@ -2939,7 +2946,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn extension_owner_of(&self, id: &str) -> Option<CarlaType> {
-        if matches!(self.syms.lookup(id), Some(Variable(_, _, false))) {
+        let variable = variable_name(id);
+        if [id, &variable].iter().any(|n| matches!(self.syms.lookup(n), Some(Variable(_, _, false)))) {
             return None;
         }
 
@@ -3441,6 +3449,9 @@ impl Symbols {
                 _ => None,
             };
         }
+        if self.is_local_name(&variable_name(id)) {
+            return None;
+        }
         self.modules.constant(id).cloned()
     }
 
@@ -3545,7 +3556,7 @@ fn has_side_effects(e: &Expr) -> bool {
 
 fn place_name(place: &Expr) -> String {
     match place {
-        Expr::Var(n, _) => format!("`{}`", n.split(REDECLARED).next().unwrap_or(n)),
+        Expr::Var(n, _) => format!("`{}`", written_name(n)),
         _ => "this place".into(),
     }
 }

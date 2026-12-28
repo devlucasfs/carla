@@ -12,29 +12,40 @@ ulong read_n = fn() {
     value
 }
 
-void quicksort = fn(ulong* a, ulong low, ulong high) {
-    if low < high {
-        let pivot := a[.(low + high) / 2];
-        let i := low;
-        let j := high;
-        while i <= j {
-            while a[i] < pivot {
-                i++;
-            }
-            while a[j] > pivot {
+void quicksort = fn(ulong* a, ulong size) {
+    if size < 24 {
+        let i := 1 as ulong;
+        while i < size {
+            let x := a[i];
+            let j := i;
+            while j > 0 && a[j - 1] > x {
+                a[j] = a[j - 1];
                 j -= 1;
             }
-            if i <= j {
-                let t := a[i];
-                a[i] = a[j];
-                a[j] = t;
-                i++;
-                j -= 1;
-            }
+            a[j] = x;
+            i++;
         }
-        quicksort(a, low, j);
-        quicksort(a, i, high);
+        return;
     }
+    let middle := .(size - 1) / 2;
+    let pivot := a[middle];
+    a[middle] = a[0];
+    a[0] = pivot;
+
+    let small := 1 as ulong;
+    let i := 1 as ulong;
+    while i < size {
+        let x := a[i];
+        a[i] = a[small];
+        a[small] = x;
+        small += .(x < pivot) as ulong;
+        i++;
+    }
+    small -= 1;
+    a[0] = a[small];
+    a[small] = pivot;
+    quicksort(a, small);
+    quicksort(a + small + 1, size - small - 1);
 }
 
 void fill = fn(ulong* a, ulong size) {
@@ -61,7 +72,7 @@ ulong solve = fn(ulong n) {
     let a := alloc(.(n + 2) * 8) as ulong*;
     fill(a, n + 2);
     a[0] = 0 as ulong;
-    quicksort(a, 1 as ulong, n);
+    quicksort(a + 1, n);
     digest(a, n + 1)
 }
 

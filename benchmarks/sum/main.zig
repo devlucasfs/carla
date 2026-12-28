@@ -1,14 +1,19 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+const lanes = 16;
+
+// 16 totals at a time: none of them waits for the others
 fn sum_of(a: []u64, size: u64) u64 {
-    var total: u64 = 0;
-    var i: u64 = 0;
-    while (i < size) {
-        total += a[i];
-        i += 1;
+    var totals: [lanes]u64 = @splat(0);
+    var i: usize = 0;
+    while (i + lanes <= size) : (i += lanes) {
+        for (&totals, a[i..][0..lanes]) |*total, x| total.* += x;
     }
-    return total;
+    var all: u64 = 0;
+    for (totals) |total| all += total;
+    while (i < size) : (i += 1) all += a[i];
+    return all;
 }
 
 fn solve(n: u64) u64 {

@@ -1,59 +1,43 @@
-fn sift_down(a: &mut [u64], start: u64, size: u64) {
+fn sift_down(a: &mut [u64], start: usize) {
     let mut root = start;
-    let x = a[root as usize];
+    let x = a[root];
     let mut child = root * 2 + 1;
-    while child < size {
-        if child + 1 < size && a[child as usize] < a[(child + 1) as usize] {
+    while child < a.len() {
+        if child + 1 < a.len() && a[child] < a[child + 1] {
             child += 1;
         }
-        if a[child as usize] <= x {
+        if a[child] <= x {
             break;
         }
-        a[root as usize] = a[child as usize];
+        a[root] = a[child];
         root = child;
         child = root * 2 + 1;
     }
-    a[root as usize] = x;
-}
-
-fn fill(a: &mut [u64], size: u64) {
-    let mut seed: u64 = 42;
-    let mut i: u64 = 0;
-    while i < size {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        a[i as usize] = seed;
-        i += 1;
-    }
-}
-
-fn digest(a: &mut [u64], size: u64) -> u64 {
-    let mut h: u64 = 0;
-    let mut i: u64 = 0;
-    while i < size {
-        h = (h * 31 + a[i as usize]) % 1000000007;
-        i += 1;
-    }
-    h
+    a[root] = x;
 }
 
 fn solve(n: u64) -> u64 {
-    let mut a = vec![0u64; n as usize];
-    fill(&mut a, n);
-    let mut i = n / 2;
-    while i > 0 {
-        i -= 1;
-        sift_down(&mut a, i, n);
+    let mut seed = 42;
+    let mut a: Vec<u64> = (0..n).map(|_| next(&mut seed)).collect();
+    for i in (0..a.len() / 2).rev() {
+        sift_down(&mut a, i);
     }
-    let mut end = n;
-    while end > 1 {
-        end -= 1;
-        let t = a[0];
-        a[0] = a[end as usize];
-        a[end as usize] = t;
-        sift_down(&mut a, 0, end);
+    for end in (1..a.len()).rev() {
+        a.swap(0, end);
+        sift_down(&mut a[..end], 0);
     }
-    digest(&mut a, n)
+    digest(&a)
 }
+
+fn next(seed: &mut u64) -> u64 {
+    *seed = (*seed * 1103515245 + 12345) % 2147483648;
+    *seed
+}
+
+fn digest(a: &[u64]) -> u64 {
+    a.iter().fold(0, |h, x| (h * 31 + x) % 1000000007)
+}
+
 fn main() {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

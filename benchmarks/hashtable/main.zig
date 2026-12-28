@@ -1,38 +1,35 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn slot_of(keys: []u64, mask: u64, key: u64) u64 {
-    var at: u64 = ((key * 2654435769) >> 15) & mask;
-    while (keys[at] != 0 and keys[at] != key) {
-        at = (at + 1) & mask;
-    }
-    return at;
+const Slot = struct { key: u64 = 0, count: u64 = 0 };
+
+fn slotOf(slots: []Slot, key: u64) *Slot {
+    const mask = slots.len - 1;
+    var at = (key * 2654435769 >> 15) & mask;
+    while (slots[at].key != 0 and slots[at].key != key) at = (at + 1) & mask;
+    return &slots[at];
 }
 
 fn solve(n: u64) u64 {
-    const size: u64 = 1048576;
-    const keys = std.heap.page_allocator.alloc(u64, size) catch unreachable;
-    @memset(keys, 0);
-    const counts = std.heap.page_allocator.alloc(u64, size) catch unreachable;
-    @memset(counts, 0);
+    const slots = std.heap.page_allocator.alloc(Slot, 1048576) catch unreachable;
+    @memset(slots, .{});
     var seed: u64 = 42;
-    var i: u64 = 0;
-    while (i < n) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        const key: u64 = (seed >> 8) % 500000 + 1;
-        const at: u64 = slot_of(keys, size - 1, key);
-        keys[at] = key;
-        counts[at] = counts[at] + 1;
-        i += 1;
+    for (0..n) |_| {
+        const key = (next(&seed) >> 8) % 500000 + 1;
+        const slot = slotOf(slots, key);
+        slot.key = key;
+        slot.count += 1;
     }
     var total: u64 = 0;
-    i = 0;
-    while (i < size) {
-        total += counts[i] * counts[i];
-        i += 1;
-    }
+    for (slots) |s| total += s.count * s.count;
     return total;
 }
+
+fn next(seed: *u64) u64 {
+    seed.* = (seed.* * 1103515245 + 12345) % 2147483648;
+    return seed.*;
+}
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

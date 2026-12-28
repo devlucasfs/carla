@@ -2,47 +2,36 @@ package main
 
 import "fmt"
 
-func count_matches(text []byte, size uint64, pattern []byte, length uint64) uint64 {
+const length = 12
+
+func countMatches(text []uint8, pattern [length]uint8) uint64 {
 	count := uint64(0)
-	i := uint64(0)
-	for i+length <= size {
-		j := uint64(0)
-		for j < length && uint64(text[i+j]) == uint64(pattern[j]) {
-			j++
-		}
-		if j == length {
+	for i := 0; i+length <= len(text); i++ {
+		if [length]uint8(text[i:i+length]) == pattern {
 			count++
 		}
-		i++
 	}
 	return count
 }
 
 func solve(n uint64) uint64 {
-	size := uint64(1048576)
-	text := make([]byte, size)
 	seed := uint64(42)
-	i := uint64(0)
-	for i < size {
-		seed = (seed*1103515245 + 12345) % 2147483648
-		text[i] = byte(((seed >> 16) & 1) + 97)
-		i++
+	text := make([]uint8, 1048576)
+	for i := range text {
+		text[i] = uint8(next(&seed)>>16&1) + 97
 	}
-	length := uint64(12)
-	pattern := make([]byte, length)
 	total := uint64(0)
-	rounds := uint64(0)
-	for rounds < n {
-		i = 0
-		for i < length {
-			pattern[i] = byte(uint64(text[rounds*1000+i]))
-			i++
-		}
-		total += count_matches(text, size, pattern, length)
-		rounds++
+	for round := uint64(0); round < n; round++ {
+		total += countMatches(text, [length]uint8(text[round*1000:][:length]))
 	}
 	return total
 }
+
+func next(seed *uint64) uint64 {
+	*seed = (*seed*1103515245 + 12345) % 2147483648
+	return *seed
+}
+
 func main() {
 	var n uint64
 	fmt.Scan(&n)

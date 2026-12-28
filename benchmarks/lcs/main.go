@@ -3,38 +3,34 @@ package main
 import "fmt"
 
 func solve(n uint64) uint64 {
-	a := make([]byte, n+1)
-	b := make([]byte, n+1)
 	seed := uint64(42)
-	i := uint64(0)
-	for i < n {
-		seed = (seed*1103515245 + 12345) % 2147483648
-		a[i] = byte((seed >> 16) & 3)
-		seed = (seed*1103515245 + 12345) % 2147483648
-		b[i] = byte((seed >> 16) & 3)
-		i++
+	a := make([]uint8, n)
+	b := make([]uint8, n)
+	for i := range a {
+		a[i] = uint8(next(&seed) >> 16 & 3)
+		b[i] = uint8(next(&seed) >> 16 & 3)
 	}
-	row := make([]uint64, n+1)
-	i = 0
-	for i < n {
-		diagonal := uint64(0)
-		j := uint64(0)
-		for j < n {
-			above := row[j+1]
-			if uint64(a[i]) == uint64(b[j]) {
-				row[j+1] = diagonal + 1
-			} else {
-				if row[j] > above {
-					row[j+1] = row[j]
-				}
+	row := make([]uint64, n)
+	for _, x := range a {
+		diagonal, left := uint64(0), uint64(0)
+		other := b[:len(row)]
+		for j, above := range row {
+			left = max(left, above)
+			if x == other[j] {
+				left = diagonal + 1
 			}
+			row[j] = left
 			diagonal = above
-			j++
 		}
-		i++
 	}
-	return row[n]
+	return row[n-1]
 }
+
+func next(seed *uint64) uint64 {
+	*seed = (*seed*1103515245 + 12345) % 2147483648
+	return *seed
+}
+
 func main() {
 	var n uint64
 	fmt.Scan(&n)

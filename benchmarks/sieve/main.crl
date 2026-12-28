@@ -12,19 +12,47 @@ ulong read_n = fn() {
     value
 }
 
+-- The same marks, a part of the array at a time, so that it's in the cache
 ulong solve = fn(ulong n) {
     let composite := alloc(n + 1);
-    let count := 0 as ulong;
+    let primes := alloc(65536 * 8) as ulong*;           -- up to the root of n
+    let following := alloc(65536 * 8) as ulong*;        -- what each of them marks next
+    let many := 0 as ulong;
     let i := 2 as ulong;
-    while i <= n {
+    while i * i <= n {
         if composite[i] == 0 {
-            count++;
             let j := i * i;
-            while j <= n {
+            while j * j <= n {
                 composite[j] = 1;
                 j += i;
             }
+            primes[many] = i;
+            following[many] = i * i;
+            many++;
         }
+        i++;
+    }
+    let start := 0 as ulong;
+    while start <= n {
+        let end := start + 262144;
+        if end > n + 1 { end = n + 1; }
+        let k := 0 as ulong;
+        while k < many {
+            let p := primes[k];
+            let j := following[k];
+            while j < end {
+                composite[j] = 1;
+                j += p;
+            }
+            following[k] = j;
+            k++;
+        }
+        start = end;
+    }
+    let count := 0 as ulong;
+    i = 2 as ulong;
+    while i <= n {
+        count += .(composite[i] == 0) as ulong;
         i++;
     }
     count

@@ -1,35 +1,36 @@
-fn lower_bound(a: &mut [u64], size: u64, x: u64) -> u64 {
-    let mut low: u64 = 0;
-    let mut high = size;
-    while low < high {
-        let middle = (low + high) / 2;
-        if a[middle as usize] < x {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
+const LANES: usize = 16;
+
+// 16 searches at a time: while one waits for the memory, the others go on
+fn places(a: &[u64], x: [u64; LANES]) -> [usize; LANES] {
+    let mut low = [0; LANES];
+    let mut left = a.len();
+    while left > 1 {
+        let half = left / 2;
+        for (low, x) in low.iter_mut().zip(&x) { *low += if a[*low + half - 1] < *x { half } else { 0 }; }
+        left -= half;
     }
+    for (low, x) in low.iter_mut().zip(&x) { *low += (a[*low] < *x) as usize; }
     low
 }
 
-fn solve(n: u64) -> u64 {
-    let size: u64 = 1048576;
-    let mut a = vec![0u64; size as usize];
-    let mut i: u64 = 0;
-    while i < size {
-        a[i as usize] = i * 2048;
-        i += 1;
-    }
-    let mut total: u64 = 0;
-    let mut seed: u64 = 42;
-    i = 0;
-    while i < n {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        total += lower_bound(&mut a, size, seed);
-        i += 1;
+fn solve(n: usize) -> usize {
+    let a: Vec<u64> = (0..1048576).map(|i| i * 2048).collect();
+    let mut seed = 42;
+    let mut total = 0;
+    for first in (0..n).step_by(LANES) {
+        let many = LANES.min(n - first);
+        let mut x = [0; LANES];
+        x[..many].fill_with(|| next(&mut seed));
+        total += places(&a, x)[..many].iter().sum::<usize>();
     }
     total
 }
+
+fn next(seed: &mut u64) -> u64 {
+    *seed = (*seed * 1103515245 + 12345) % 2147483648;
+    *seed
+}
+
 fn main() {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

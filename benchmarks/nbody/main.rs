@@ -9,28 +9,43 @@ fn root(x: f64) -> f64 {
     }
 }
 
+// The places don't change until the end of a step, so the ten roots are made at the same time
+#[inline(always)]
+fn roots(x: &[f64; 12]) -> [f64; 12] {
+    let mut r: [f64; 12] = std::array::from_fn(|k| if x[k] < 1.0 { 1.0 } else { x[k] });
+    loop {
+        let mut again = 0u64;
+        for k in 0..12 {
+            let next = 0.5 * (r[k] + x[k] / r[k]);
+            let less = next < r[k];                         // one that is ready stays as it is
+            r[k] = if less { next } else { r[k] };
+            again |= less as u64;
+        }
+        if again == 0 { return r; }
+    }
+}
+
+const PAIRS: [(usize, usize); 10] = [(0, 7), (0, 14), (0, 21), (0, 28), (7, 14), (7, 21), (7, 28), (14, 21), (14, 28), (21, 28)];
+
+#[inline(always)]
 fn advance(b: &mut [f64; 35], dt: f64) {
-    for i in (0..35).step_by(7) {
-        for j in (i + 7..35).step_by(7) {
-            let dx = b[i] - b[j];
-            let dy = b[i + 1] - b[j + 1];
-            let dz = b[i + 2] - b[j + 2];
-            let dd = dx * dx + dy * dy + dz * dz;
-            let mag = dt / (dd * root(dd));
-            let mi = b[i + 6] * mag;
-            let mj = b[j + 6] * mag;
-            b[i + 3] -= dx * mj;
-            b[i + 4] -= dy * mj;
-            b[i + 5] -= dz * mj;
-            b[j + 3] += dx * mi;
-            b[j + 4] += dy * mi;
-            b[j + 5] += dz * mi;
+    let (mut d, mut dd) = ([[0.0; 12]; 3], [1.0; 12]);
+    for (k, (i, j)) in PAIRS.iter().copied().enumerate() {
+        for c in 0..3 { d[c][k] = b[i + c] - b[j + c]; }
+    }
+    for k in 0..10 { dd[k] = d[0][k] * d[0][k] + d[1][k] * d[1][k] + d[2][k] * d[2][k]; }
+    let r = roots(&dd);
+    let mut mag = [0.0; 12];
+    for k in 0..12 { mag[k] = dt / (dd[k] * r[k]); }
+    for (k, (i, j)) in PAIRS.iter().copied().enumerate() {
+        let (mi, mj) = (b[i + 6] * mag[k], b[j + 6] * mag[k]);
+        for c in 0..3 {
+            b[i + 3 + c] -= d[c][k] * mj;
+            b[j + 3 + c] += d[c][k] * mi;
         }
     }
     for i in (0..35).step_by(7) {
-        b[i] += dt * b[i + 3];
-        b[i + 1] += dt * b[i + 4];
-        b[i + 2] += dt * b[i + 5];
+        for c in 0..3 { b[i + c] += dt * b[i + 3 + c]; }
     }
 }
 

@@ -2,11 +2,18 @@ package main
 
 import "fmt"
 
+// The second call is a loop, and a call that would only answer isn't made
 func solve(n uint64) uint64 {
-	if n < 2 {
-		return n
+	total := uint64(0)
+	for n >= 2 {
+		if n-1 < 2 {
+			total += n - 1
+		} else {
+			total += solve(n - 1)
+		}
+		n -= 2
 	}
-	return solve(n-1) + solve(n-2)
+	return total + n
 }
 
 func main() {

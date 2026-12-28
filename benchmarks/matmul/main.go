@@ -5,19 +5,22 @@ import "fmt"
 func solve(n uint64) uint64 {
 	a := make([]uint64, n*n)
 	b := make([]uint64, n*n)
-	for i := uint64(0); i < n*n; i++ {
-		a[i] = i%7 + 1
-		b[i] = i%5 + 1
+	for i := range a {
+		a[i] = uint64(i)%7 + 1
+		b[i] = uint64(i)%5 + 1
 	}
-
-	var total uint64
+	sums := make([]uint64, n)
+	total := uint64(0)
 	for row := uint64(0); row < n; row++ {
-		for col := uint64(0); col < n; col++ {
-			var sum uint64
-			for k := uint64(0); k < n; k++ {
-				sum += a[row*n+k] * b[k*n+col]
+		clear(sums)
+		for k, x := range a[row*n : (row+1)*n] {
+			other := b[uint64(k)*n:][:len(sums)]
+			for col := range sums {
+				sums[col] += x * other[col]
 			}
-			total += sum ^ col
+		}
+		for col, sum := range sums {
+			total += sum ^ uint64(col)
 		}
 	}
 	return total

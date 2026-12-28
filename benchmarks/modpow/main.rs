@@ -1,26 +1,29 @@
-fn power(base: u64, exponent: u64, modulus: u64) -> u64 {
-    let mut result: u64 = 1;
-    let mut b = base % modulus;
+const LANES: usize = 8;
+const MODULUS: u64 = 1000003;
+
+// Several powers at a time: none of them waits for the others
+fn powers(base: [u64; LANES], exponent: u64) -> u64 {
+    let mut result = [1; LANES];
+    let mut b = base.map(|x| x % MODULUS);
     let mut e = exponent;
     while e > 0 {
-        if (e & 1) == 1 {
-            result = (result * b) % modulus;
+        if e & 1 == 1 {
+            for (r, b) in result.iter_mut().zip(&b) { *r = *r * b % MODULUS; }
         }
-        b = (b * b) % modulus;
-        e = e >> 1;
+        b = b.map(|x| x * x % MODULUS);
+        e >>= 1;
     }
-    result
+    result.iter().sum()
 }
 
 fn solve(n: u64) -> u64 {
-    let mut total: u64 = 0;
-    let mut i: u64 = 1;
-    while i <= n {
-        total += power(i, 1000001, 1000003);
-        i += 1;
-    }
-    total
+    // what is after `n` is 0, and so is its power
+    (1..=n)
+        .step_by(LANES)
+        .map(|i| powers(std::array::from_fn(|k| if i + k as u64 <= n { i + k as u64 } else { 0 }), 1000001))
+        .sum()
 }
+
 fn main() {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

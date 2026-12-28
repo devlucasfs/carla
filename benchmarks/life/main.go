@@ -2,49 +2,48 @@ package main
 
 import "fmt"
 
-func step(now []byte, after []byte, side uint64) {
-	y := uint64(1)
-	for y < side-1 {
-		x := uint64(1)
-		for x < side-1 {
-			at := y*side + x
-			around := uint64(now[at-side-1]) + uint64(now[at-side]) + uint64(now[at-side+1]) + uint64(now[at-1]) + uint64(now[at+1]) + uint64(now[at+side-1]) + uint64(now[at+side]) + uint64(now[at+side+1])
-			if around == 3 || (around == 2 && uint64(now[at]) == 1) {
-				after[at] = 1
-			} else {
-				after[at] = 0
-			}
-			x++
+// First the three rows together, and then three of those: less sums for each place
+func step(now []uint8, after []uint8, three []uint8, side int) {
+	for y := 1; y < side-1; y++ {
+		up := now[(y-1)*side:][:len(three)]
+		mid := now[y*side:][:len(three)]
+		down := now[(y+1)*side:][:len(three)]
+		out := after[y*side:][:len(three)]
+		for x := range three {
+			three[x] = up[x] + mid[x] + down[x]
 		}
-		y++
+		for x := 1; x < len(three)-1; x++ {
+			around := three[x-1] + three[x] + three[x+1] - mid[x]
+			out[x] = ((around | mid[x]) ^ 3 - 1) >> 7 // 1 if it's 3
+		}
 	}
 }
 
 func solve(n uint64) uint64 {
-	side := uint64(512)
-	a := make([]byte, side*side)
-	b := make([]byte, side*side)
+	const side = 512
+	a := make([]uint8, side*side)
+	b := make([]uint8, side*side)
+	three := make([]uint8, side)
 	seed := uint64(42)
-	i := uint64(0)
-	for i < side*side {
-		seed = (seed*1103515245 + 12345) % 2147483648
-		a[i] = byte((seed >> 16) & 1)
-		i++
+	for i := range a {
+		a[i] = uint8(next(&seed) >> 16 & 1)
 	}
-	generation := uint64(0)
-	for generation < n {
-		step(a, b, side)
-		step(b, a, side)
-		generation++
+	for generation := uint64(0); generation < n; generation++ {
+		step(a, b, three, side)
+		step(b, a, three, side)
 	}
 	alive := uint64(0)
-	i = 0
-	for i < side*side {
-		alive += uint64(a[i])
-		i++
+	for _, x := range a {
+		alive += uint64(x)
 	}
 	return alive
 }
+
+func next(seed *uint64) uint64 {
+	*seed = (*seed*1103515245 + 12345) % 2147483648
+	return *seed
+}
+
 func main() {
 	var n uint64
 	fmt.Scan(&n)

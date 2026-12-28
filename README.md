@@ -483,53 +483,53 @@ It compiles to Linux, Windows, macOS and Android, on x86_64 and ARM64, to AVR an
 
 ## Benchmarks
 
-The same 27 algorithms written the same way in each language, single-threaded. The time is the geometric mean, with Carla as 1; lower is better.
+The same 27 algorithms, single-threaded, each in the fastest high-level code that we found for its language: no `unsafe`, no intrinsics. Zig compiles for the processor of the machine; Rust for any x86_64. The time is the geometric mean, with Carla as 1; lower is better.
 
 | | Carla | Go | Rust | Zig |
 | --- | ---: | ---: | ---: | ---: |
-| **Time** | **1.00** | 1.26 | 1.05 | 1.07 |
+| **Time** | **1.00** | 1.52 | 1.04 | 0.95 |
 | **Binary size** (`fib`, default build) | **14 KiB** | 2,496 KiB | 4,247 KiB | 3,754 KiB |
 
 Counting a difference of up to 5% as a tie:
 
 | Carla against | Faster | Level | Slower |
 | --- | ---: | ---: | ---: |
-| Go | 14 | 13 | 0 |
-| Rust | 8 | 16 | 3 |
-| Zig | 6 | 18 | 3 |
+| Go | 19 | 6 | 2 |
+| Rust | 12 | 9 | 6 |
+| Zig | 6 | 11 | 10 |
 
 <details>
 <summary>Every program, in milliseconds</summary>
 
 | Benchmark | Carla | Go | Rust | Zig |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | **302** | 467 | 284 | 283 |
-| `ackermann` | **111** | 259 | 111 | 163 |
-| `tak` | **660** | 884 | 810 | 943 |
-| `nqueens` | **176** | 187 | 174 | 167 |
-| `collatz` | **214** | 494 | 272 | 213 |
-| `gcd` | **165** | 166 | 165 | 164 |
-| `primes` | **413** | 416 | 414 | 414 |
-| `modpow` | **70** | 68 | 69 | 68 |
-| `fnv` | **298** | 299 | 298 | 297 |
-| `crc32` | **396** | 398 | 397 | 400 |
-| `strsearch` | **180** | 224 | 174 | 177 |
-| `life` | **388** | 568 | 410 | 415 |
-| `insertion` | **154** | 216 | 157 | 158 |
-| `quicksort` | **324** | 339 | 332 | 314 |
-| `heapsort` | **398** | 447 | 446 | 423 |
-| `bsearch` | **519** | 638 | 660 | 511 |
-| `sieve` | **559** | 569 | 556 | 552 |
-| `sum` | **67** | 279 | 68 | 271 |
-| `matmul` | **40** | 60 | 53 | 40 |
-| `floyd` | **71** | 104 | 96 | 74 |
-| `knapsack` | **259** | 269 | 244 | 274 |
-| `lcs` | **387** | 393 | 411 | 376 |
-| `nbody` | **83** | 85 | 76 | 56 |
-| `mandelbrot` | **134** | 131 | 137 | 137 |
-| `spectral` | **110** | 110 | 109 | 109 |
-| `chase` | **572** | 584 | 578 | 568 |
-| `hashtable` | **399** | 432 | 407 | 412 |
+| `fib` | **192** | 387 | 210 | 246 |
+| `ackermann` | **102** | 212 | 127 | 118 |
+| `tak` | **489** | 535 | 511 | 508 |
+| `nqueens` | **174** | 174 | 169 | 164 |
+| `collatz` | **120** | 228 | 70 | 61 |
+| `gcd` | **75** | 169 | 52 | 72 |
+| `primes` | **56** | 129 | 72 | 61 |
+| `modpow` | **24** | 39 | 26 | 25 |
+| `fnv` | **305** | 308 | 304 | 304 |
+| `crc32` | **408** | 410 | 407 | 408 |
+| `strsearch` | **25** | 29 | 26 | 28 |
+| `life` | **19** | 257 | 18 | 16 |
+| `insertion` | **79** | 144 | 78 | 57 |
+| `quicksort` | **149** | 154 | 137 | 132 |
+| `heapsort` | **316** | 351 | 341 | 326 |
+| `bsearch` | **217** | 200 | 271 | 264 |
+| `sieve` | **79** | 86 | 87 | 73 |
+| `sum` | **39** | 146 | 67 | 41 |
+| `matmul` | **21** | 45 | 35 | 22 |
+| `floyd` | **49** | 79 | 83 | 51 |
+| `knapsack` | **166** | 178 | 148 | 123 |
+| `lcs` | **146** | 113 | 168 | 140 |
+| `nbody` | **41** | 44 | 23 | 35 |
+| `mandelbrot` | **43** | 76 | 45 | 36 |
+| `spectral` | **72** | 119 | 78 | 62 |
+| `chase` | **505** | 526 | 517 | 502 |
+| `hashtable` | **427** | 433 | 413 | 422 |
 
 </details>
 

@@ -955,7 +955,7 @@ impl Codegen {
                         if x != y {
                             CompilerOutputs::fatal(format!(
                                 "You defined {} as a {x} but was found {y}",
-                                decl.identifier
+                                crate::compiler::symbols::written_name(&decl.identifier)
                             ));
                         }
 

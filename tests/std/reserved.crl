@@ -1,0 +1,71 @@
+-- Variables with the names of the statements of Morgana, in every form that makes one
+..@import("basic");
+const io := @import("stdio");
+
+concept Any = T where _;
+using Box = |int|;
+
+|int, int| two = fn(int v) { return v, v * 10; }
+|c_strz, int| other = fn() { return "text", 9; }
+void bye = fn(int v) { io.printf("bye(%) ", v); }
+
+-- `extern`, `export` and `unfold` are words of Carla too
+@for name in (atomic, br, brez, brnz, call, call_indirect, ret, store, storep, thread, volatile,
+              reg_store, sreg_store, vreg_store, io_store, mem_store,
+              reg_set, sreg_set, vreg_set, io_set, mem_set) {
+    int let_$name = fn() { let $name := 5; $name = $name + 1; $name++; $name += 2; let p := &$name; p.* += 1; $name }
+    int typed_$name = fn() { int $name = 3; int later; later = $name; later + $name }
+    int block_$name = fn() { let $name := { int -> let x := 4; x * 2 }; $name }
+    int argument_$name = fn(int $name) { let more := $name + 1; more + $name }
+    int loops_$name = fn() {
+        let sum := 0;
+        for let $name : 0..4 { sum += $name; }
+        for int $name = 0; $name < 3; $name++ { sum += $name * 10; }
+        let i := 0;
+        while let $name, _ := two(i); $name < 3 { sum += $name * 100; i++; }
+        sum
+    }
+    int cases_$name = fn(int v) { switch v { case 1: 1 case let $name where $name > 5: $name * 2 default: 0 } }
+    int cases_argument_$name = fn(int $name) { switch $name + 1 { case let $name where $name > 5: $name * 2 default: $name } }
+    int opened_$name = fn() {
+        if let $name, more := two(2); $name == 2 { return $name + more; }
+        0
+    }
+    void again_$name = fn() unsafe! {
+        if var $name, _ := two(1); false {}
+        defer bye($name);
+        let old := &$name;
+        if var $name, n := other(); false {}
+        io.printf("% % % ", $name, n, old.*);
+        { let inner := 1; if var $name, _ := two(7); true { io.printf("% ", $name + inner); } }
+        io.printf("%\n", $name);
+    }
+    T same_$name = fn<T: Any>(T $name) { let copy := $name; copy }
+    T kept_$name = fn<T: Any>(T v) { let $name := v; $name }
+    int safe_$name = fn(int v) nopanic! { let $name := v; if $name < 0 { panic!("no"); } $name }
+    extend Box { int own_$name = fn(self) { let $name := self->0.*; $name + 1 } }
+}
+
+-- a function and a method keep the name, and a variable of a function hides them
+int store = fn(int v) { v + 1 }
+extend Box { int ret = fn(self) { self->0.* } int sum = fn(self) { let ret := 5; ret + self.*.ret() } }
+int hides = fn() { let before := store(1); let store := before * 10; store }
+
+const thread := 77;
+int constant = fn() { thread }
+int hides_constant = fn() { let thread := 1; thread }
+
+@_start
+int main = fn() {
+    let box := Box { 6 };
+    @for name in (atomic, br, brez, brnz, call, call_indirect, ret, store, storep, thread, volatile,
+                  reg_store, sreg_store, vreg_store, io_store, mem_store,
+                  reg_set, sreg_set, vreg_set, io_set, mem_set) {
+        io.printf("% % % % % ", let_$name(), typed_$name(), block_$name(), argument_$name(1), loops_$name());
+        io.printf("% % % % ", cases_$name(9), cases_$name(3), cases_argument_$name(8), opened_$name());
+        io.printf("% % % % % | ", same_$name(3), kept_$name(4), safe_$name(5), safe_$name(-5), box.own_$name());
+        again_$name();
+    }
+    io.printf("% % % % %\n", store(4), box.sum(), hides(), constant(), hides_constant());
+    0
+}

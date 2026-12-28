@@ -39,6 +39,24 @@ struct Scope {
     redeclared: HashMap<String, String>,
 }
 
+/// What a variable `name` is called in the generated code. Morgana reads a line that starts with one of
+/// these words as a statement (`statements`, in its `recognize/parser.hpp`), so `store = alloc i8`
+/// isn't a variable there.
+pub fn variable_name(name: &str) -> String {
+    match name {
+        "atomic" | "br" | "brez" | "brnz" | "call" | "call_indirect" | "export" | "extern" | "ret"
+        | "store" | "storep" | "thread" | "unfold" | "volatile" | "reg_store" | "sreg_store"
+        | "vreg_store" | "io_store" | "mem_store" | "reg_set" | "sreg_set" | "vreg_set" | "io_set"
+        | "mem_set" => format!("{name}{REDECLARED}"),
+        _ => name.to_string(),
+    }
+}
+
+/// The name that was written, of a variable that has another one in the generated code.
+pub fn written_name(name: &str) -> &str {
+    name.split(REDECLARED).next().unwrap_or(name)
+}
+
 impl Scope {
     fn push(&mut self, name: String, symbol: Symbol) {
         self.first.entry(name.clone()).or_insert(self.names.len());
@@ -624,7 +642,9 @@ impl Symbols {
 
     pub fn resolve(&self, id: &str) -> Option<String> {
         let depth = self.stack.iter().rposition(|scope| scope.redeclared.contains_key(id));
-        if let Some(depth) = depth.filter(|d| self.depth_of(id).is_none_or(|own| *d >= own)) {
+        let variable = variable_name(id);
+        let own = self.depth_of(id).max(self.depth_of(&variable));
+        if let Some(depth) = depth.filter(|d| own.is_none_or(|own| *d >= own)) {
             return self.stack[depth].redeclared.get(id).cloned();
         }
 
@@ -641,6 +661,9 @@ impl Symbols {
             consider(abi::namespace_symbol(&self.namespacing[..k], id), &mut best);
         }
         consider(id.to_string(), &mut best);
+        if variable != id {
+            consider(variable, &mut best);
+        }
 
         // um alias resolve para o símbolo original: é ele que vai para o código gerado
         best.map(|(_, name)| self.canonical(&name))
@@ -904,7 +927,7 @@ impl Symbols {
     pub fn push<T: ToString>(&mut self, id: T, sym: Symbol) {
         if let Symbol::Variable(Some(ty), _, false) = &sym {
             if probe::on() {
-                probe::typed(&id.to_string(), ty);
+                probe::typed(written_name(&id.to_string()), ty);
             }
         }
 

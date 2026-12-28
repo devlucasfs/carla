@@ -27,23 +27,20 @@ ulong solve = fn(ulong n) {
     let row := alloc(.(n + 1) * 8) as ulong*;
     i = 0 as ulong;
     while i < n {
+        let x := a[i];
         let diagonal := 0 as ulong;
+        let left := 0 as ulong;
         let j := 0 as ulong;
         while j < n {
-            let above := row[j + 1];
-            if .(a[i] as ulong) == .(b[j] as ulong) {
-                row[j + 1] = diagonal + 1;
-            } else {
-                if row[j] > above {
-                    row[j + 1] = row[j];
-                }
-            }
+            let above := row[j];
+            if x == b[j] { left = diagonal + 1; } else { if above > left { left = above; } }
+            row[j] = left;
             diagonal = above;
             j++;
         }
         i++;
     }
-    row[n]
+    row[n - 1]
 }
 
 @_start

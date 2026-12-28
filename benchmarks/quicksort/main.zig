@@ -1,59 +1,57 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn quicksort(a: []u64, low: u64, high: u64) void {
-    if (low < high) {
-        const pivot: u64 = a[(low + high) / 2];
-        var i: u64 = low;
-        var j: u64 = high;
-        while (i <= j) {
-            while (a[i] < pivot) {
-                i += 1;
-            }
-            while (a[j] > pivot) {
-                j -= 1;
-            }
-            if (i <= j) {
-                const t: u64 = a[i];
-                a[i] = a[j];
-                a[j] = t;
-                i += 1;
-                j -= 1;
-            }
+fn quicksort(a: []u64) void {
+    if (a.len < 24) {
+        for (1..@max(a.len, 1)) |i| {
+            const x = a[i];
+            var j = i;
+            while (j > 0 and a[j - 1] > x) : (j -= 1) a[j] = a[j - 1];
+            a[j] = x;
         }
-        quicksort(a, low, j);
-        quicksort(a, i, high);
+        return;
     }
-}
-
-fn fill(a: []u64, size: u64) void {
-    var seed: u64 = 42;
-    var i: u64 = 0;
-    while (i < size) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        a[i] = seed;
-        i += 1;
+    std.mem.swap(u64, &a[0], &a[(a.len - 1) / 2]);
+    const pivot = a[0];
+    const rest = a[1..];
+    var small: usize = 0;
+    for (rest) |*to| {
+        const x = to.*;
+        to.* = rest[small];
+        rest[small] = x;
+        small += @intFromBool(x < pivot);
     }
-}
-
-fn digest(a: []u64, size: u64) u64 {
-    var h: u64 = 0;
-    var i: u64 = 0;
-    while (i < size) {
-        h = (h * 31 + a[i]) % 1000000007;
-        i += 1;
-    }
-    return h;
+    std.mem.swap(u64, &a[0], &a[small]);
+    quicksort(a[0..small]);
+    quicksort(a[small + 1 ..]);
 }
 
 fn solve(n: u64) u64 {
-    const a = std.heap.page_allocator.alloc(u64, n + 2) catch unreachable;
-    @memset(a, 0);
-    fill(a, n + 2);
+    var seed: u64 = 42;
+    const a = array(u64, n + 2);
+    for (a) |*x| x.* = next(&seed);
     a[0] = 0;
-    quicksort(a, 1, n);
-    return digest(a, n + 1);
+    quicksort(a[1 .. n + 1]);
+    return digest(a[0 .. n + 1]);
 }
+
+fn next(seed: *u64) u64 {
+    seed.* = (seed.* * 1103515245 + 12345) % 2147483648;
+    return seed.*;
+}
+
+fn digest(a: []const u64) u64 {
+    var h: u64 = 0;
+    for (a) |x| h = (h * 31 + x) % 1000000007;
+    return h;
+}
+
+fn array(comptime T: type, n: usize) []T {
+    const a = std.heap.page_allocator.alloc(T, n) catch unreachable;
+    @memset(a, 0);
+    return a;
+}
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

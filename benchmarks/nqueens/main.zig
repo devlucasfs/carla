@@ -1,24 +1,31 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn place(full: u64, cols: u64, left: u64, right: u64) u64 {
-    if (cols == full) {
-        return 1;
-    }
+// A place without free columns has no call
+fn place(open: u64, cols: u64, left: u64, right: u64, full: u64) u64 {
     var count: u64 = 0;
-    var free: u64 = full ^ (full & (cols | left | right));
+    var free = open;
     while (free != 0) {
-        const bit: u64 = free ^ (free & (free - 1));
-        free = free ^ bit;
-        count += place(full, cols | bit, ((left | bit) << 1) & full, (right | bit) >> 1);
+        const bit = free & (0 -% free);
+        free ^= bit;
+        const c = cols | bit;
+        const l = (left | bit) << 1;
+        const r = (right | bit) >> 1;
+        const next = full & ~(c | l | r);
+        if (next != 0) {
+            count += place(next, c, l, r, full);
+        } else if (c == full) {
+            count += 1;
+        }
     }
     return count;
 }
 
 fn solve(n: u64) u64 {
-    const full: u64 = (@as(u64, 1) << @intCast(n)) - 1;
-    return place(full, 0, 0, 0);
+    const full = (@as(u64, 1) << @intCast(n)) - 1;
+    return place(full, 0, 0, 0, full);
 }
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

@@ -12,23 +12,25 @@ ulong read_n = fn() {
     value
 }
 
-ulong place = fn(ulong full, ulong cols, ulong left, ulong right) {
-    if cols == full {
-        return 1 as ulong;
-    }
+-- A place without free columns has no call
+ulong place = fn(ulong open, ulong cols, ulong left, ulong right, ulong full) {
     let count := 0 as ulong;
-    let free := full ^ .(full & .(cols | left | right));
+    let free := open;
     while free != 0 {
         let bit := free ^ .(free & .(free - 1));
         free = free ^ bit;
-        count += place(full, cols | bit, .(.(left | bit) << 1) & full, .(right | bit) >> 1);
+        let c := cols | bit;
+        let l := .(left | bit) << 1;
+        let r := .(right | bit) >> 1;
+        let next := full ^ .(full & .(c | l | r));
+        if next != 0 { count += place(next, c, l, r, full); } else { if c == full { count++; } }
     }
     count
 }
 
 ulong solve = fn(ulong n) {
     let full := .(.(1 as ulong) << n) - 1;
-    place(full, 0 as ulong, 0 as ulong, 0 as ulong)
+    place(full, 0 as ulong, 0 as ulong, 0 as ulong, full)
 }
 
 @_start

@@ -16,23 +16,47 @@ func root(x float64) float64 {
 	}
 }
 
-func advance(b *[35]float64, dt float64) {
-	for i := 0; i < 35; i += 7 {
-		for j := i + 7; j < 35; j += 7 {
-			dx := b[i] - b[j]
-			dy := b[i+1] - b[j+1]
-			dz := b[i+2] - b[j+2]
-			dd := dx*dx + dy*dy + dz*dz
-			mag := dt / (dd * root(dd))
-			mi := b[i+6] * mag
-			mj := b[j+6] * mag
-			b[i+3] -= dx * mj
-			b[i+4] -= dy * mj
-			b[i+5] -= dz * mj
-			b[j+3] += dx * mi
-			b[j+4] += dy * mi
-			b[j+5] += dz * mi
+var pairs = [10][2]int{{0, 7}, {0, 14}, {0, 21}, {0, 28}, {7, 14}, {7, 21}, {7, 28}, {14, 21}, {14, 28}, {21, 28}}
+
+// The places don't change until the end of a step, so the ten roots are made at the same time
+func roots(x *[10]float64) [10]float64 {
+	r := *x
+	for k := range r {
+		r[k] = max(r[k], 1)
+	}
+	for again := true; again; {
+		again = false
+		for k := range r {
+			next := 0.5 * (r[k] + x[k]/r[k])
+			if next < r[k] { // one that is ready stays as it is
+				r[k] = next
+				again = true
+			}
 		}
+	}
+	return r
+}
+
+func advance(b *[35]float64, dt float64) {
+	var d [10][3]float64
+	var dd [10]float64
+	for k, p := range pairs {
+		i, j := p[0], p[1]
+		d[k] = [3]float64{b[i] - b[j], b[i+1] - b[j+1], b[i+2] - b[j+2]}
+		dd[k] = d[k][0]*d[k][0] + d[k][1]*d[k][1] + d[k][2]*d[k][2]
+	}
+	r := roots(&dd)
+	for k, p := range pairs {
+		i, j := p[0], p[1]
+		mag := dt / (dd[k] * r[k])
+		mi := b[i+6] * mag
+		mj := b[j+6] * mag
+		b[i+3] -= d[k][0] * mj
+		b[i+4] -= d[k][1] * mj
+		b[i+5] -= d[k][2] * mj
+		b[j+3] += d[k][0] * mi
+		b[j+4] += d[k][1] * mi
+		b[j+5] += d[k][2] * mi
 	}
 	for i := 0; i < 35; i += 7 {
 		b[i] += dt * b[i+3]

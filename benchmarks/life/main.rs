@@ -1,25 +1,21 @@
-fn step(now: &mut [u8], after: &mut [u8], side: u64) {
-    let mut y: u64 = 1;
-    while y < side - 1 {
-        let mut x: u64 = 1;
-        while x < side - 1 {
-            let at = y * side + x;
-            let around = (now[(at - side - 1) as usize] as u64)
-                + (now[(at - side) as usize] as u64)
-                + (now[(at - side + 1) as usize] as u64)
-                + (now[(at - 1) as usize] as u64)
-                + (now[(at + 1) as usize] as u64)
-                + (now[(at + side - 1) as usize] as u64)
-                + (now[(at + side) as usize] as u64)
-                + (now[(at + side + 1) as usize] as u64);
-            if around == 3 || (around == 2 && (now[at as usize] as u64) == 1) {
-                after[at as usize] = 1;
-            } else {
-                after[at as usize] = 0;
-            }
-            x += 1;
+// First the three rows together, and then three of those: less sums for each place
+#[inline(always)]
+fn step(now: &[u8], after: &mut [u8], side: usize) {
+    let mut three = [0u8; 512];
+    let three = &mut three[..side];
+    for y in 1..side - 1 {
+        let up = &now[(y - 1) * side..][..side];
+        let mid = &now[y * side..][..side];
+        let down = &now[(y + 1) * side..][..side];
+        for x in 0..side { three[x] = up[x] + mid[x] + down[x]; }
+
+        let inside = side - 2;
+        let (left, here, right) = (&three[..inside], &three[1..][..inside], &three[2..][..inside]);
+        let (own, out) = (&mid[1..][..inside], &mut after[y * side + 1..][..inside]);
+        for x in 0..inside {
+            let all = left[x] + here[x] + right[x];         // with its own
+            out[x] = ((all == 3) | ((all == 4) & (own[x] == 1))) as u8;
         }
-        y += 1;
     }
 }
 
@@ -36,18 +32,19 @@ fn solve(n: u64) -> u64 {
     }
     let mut generation: u64 = 0;
     while generation < n {
-        step(&mut a, &mut b, side);
-        step(&mut b, &mut a, side);
+        step(&a, &mut b, side as usize);
+        step(&b, &mut a, side as usize);
         generation += 1;
     }
     let mut alive: u64 = 0;
     i = 0;
     while i < side * side {
-        alive += (a[i as usize] as u64);
+        alive += a[i as usize] as u64;
         i += 1;
     }
     alive
 }
+
 fn main() {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

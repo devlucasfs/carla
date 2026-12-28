@@ -1,6 +1,6 @@
 use crate::compiler::{
     probe::{self, What},
-    symbols::{Symbol, Symbols},
+    symbols::{Symbol, Symbols, variable_name},
     patterns::{
         expressions::{self, Compiled},
         types::CarlaType,
@@ -174,24 +174,29 @@ pub fn build(
 /// Is it a variable of this function? A `var` can take its name, whatever its type is.
 fn is_variable(syms: &Symbols, name: &str) -> bool {
     syms.is_local()
-        && syms.is_local_name(name)
-        && matches!(syms.lookup(name), Some(Symbol::Variable(_, _, false)))
+        && [name, &variable_name(name)].into_iter().any(|name| {
+            syms.is_local_name(name)
+                && matches!(syms.lookup(name), Some(Symbol::Variable(_, _, false)))
+        })
 }
 
+/// Declares the variable `name`. Returns what it is called in the generated code.
 pub fn declare(syms: &mut Symbols, name: &str, ty: &CarlaType) -> Result<String, String> {
-    let full = name.to_string();
+    let real = variable_name(name);
 
-    if let Some(known) = syms.lookup(&full) {
-        let outside = syms.is_local() && !syms.is_local_name(&full); // see `declaration::release`
-        if !outside && !matches!(known, Symbol::UnfoldFunction(..)) {
-            return Err(format!("{name} is already known"));
+    for full in [name, &real] {
+        if let Some(known) = syms.lookup(full) {
+            let outside = syms.is_local() && !syms.is_local_name(full); // see `declaration::release`
+            if !outside && !matches!(known, Symbol::UnfoldFunction(..)) {
+                return Err(format!("{name} is already known"));
+            }
+            syms.erase(full);
         }
-        syms.erase(&full);
     }
 
     syms.push(
-        &full,
+        &real,
         Symbol::Variable(Some(Box::new(ty.clone())), true, false),
     );
-    Ok(full)
+    Ok(real)
 }

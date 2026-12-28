@@ -1,31 +1,18 @@
-fn hash_bytes(data: &mut [u8], size: u64, seed: u64) -> u64 {
-    let mut h = seed;
-    let mut i: u64 = 0;
-    while i < size {
-        h = (h ^ (data[i as usize] as u64)).wrapping_mul(1099511628211);
-        i += 1;
-    }
-    h
+fn hash_bytes(data: &[u8], seed: u64) -> u64 {
+    data.iter().fold(seed, |h, x| (h ^ *x as u64).wrapping_mul(1099511628211))
 }
 
 fn solve(n: u64) -> u64 {
-    let size: u64 = 1048576;
-    let mut data = vec![0u8; size as usize];
-    let mut seed: u64 = 42;
-    let mut i: u64 = 0;
-    while i < size {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        data[i as usize] = ((seed >> 16) & 255) as u8;
-        i += 1;
-    }
-    let mut h: u64 = 1469598103934665603;
-    let mut rounds: u64 = 0;
-    while rounds < n {
-        h = hash_bytes(&mut data, size, h);
-        rounds += 1;
-    }
-    h >> 1
+    let mut seed = 42;
+    let data: Vec<u8> = (0..1048576).map(|_| (next(&mut seed) >> 16) as u8).collect();
+    (0..n).fold(1469598103934665603, |h, _| hash_bytes(&data, h)) >> 1
 }
+
+fn next(seed: &mut u64) -> u64 {
+    *seed = (*seed * 1103515245 + 12345) % 2147483648;
+    *seed
+}
+
 fn main() {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

@@ -1,49 +1,37 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn count_matches(text: []u8, size: u64, pattern: []u8, length: u64) u64 {
+const length = 12;
+
+fn countMatches(text: []const u8, pattern: *const [length]u8) u64 {
     var count: u64 = 0;
-    var i: u64 = 0;
-    while (i + length <= size) {
-        var j: u64 = 0;
-        while (j < length and @as(u64, text[i + j]) == @as(u64, pattern[j])) {
-            j += 1;
-        }
-        if (j == length) {
-            count += 1;
-        }
-        i += 1;
+    for (0..text.len - length + 1) |i| {
+        const here = text[i..][0..length];
+        if (std.mem.eql(u8, here[0..8], pattern[0..8]) and std.mem.eql(u8, here[8..], pattern[8..])) count += 1;
     }
     return count;
 }
 
 fn solve(n: u64) u64 {
-    const size: u64 = 1048576;
-    const text = std.heap.page_allocator.alloc(u8, size) catch unreachable;
-    @memset(text, 0);
     var seed: u64 = 42;
-    var i: u64 = 0;
-    while (i < size) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        text[i] = @truncate(((seed >> 16) & 1) + 97);
-        i += 1;
-    }
-    const length: u64 = 12;
-    const pattern = std.heap.page_allocator.alloc(u8, length) catch unreachable;
-    @memset(pattern, 0);
+    const text = array(u8, 1048576);
+    for (text) |*x| x.* = @truncate((next(&seed) >> 16 & 1) + 97);
     var total: u64 = 0;
-    var rounds: u64 = 0;
-    while (rounds < n) {
-        i = 0;
-        while (i < length) {
-            pattern[i] = @truncate(@as(u64, text[rounds * 1000 + i]));
-            i += 1;
-        }
-        total += count_matches(text, size, pattern, length);
-        rounds += 1;
-    }
+    for (0..n) |round| total += countMatches(text, text[round * 1000 ..][0..length]);
     return total;
 }
+
+fn next(seed: *u64) u64 {
+    seed.* = (seed.* * 1103515245 + 12345) % 2147483648;
+    return seed.*;
+}
+
+fn array(comptime T: type, n: usize) []T {
+    const a = std.heap.page_allocator.alloc(T, n) catch unreachable;
+    @memset(a, 0);
+    return a;
+}
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

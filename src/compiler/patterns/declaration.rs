@@ -18,7 +18,7 @@ use crate::compiler::{
     symbols::{
         Overload, Signature,
         Symbol::{self, UnfoldFunction},
-        Symbols,
+        Symbols, variable_name, written_name,
     },
 };
 
@@ -39,8 +39,18 @@ fn release(syms: &mut Symbols, name: &str) -> Result<(), String> {
         // inside of a function, a variable can have the name of something of the program: a library
         // doesn't know what the ones that import it declare
         Some(_) if syms.is_local() && !syms.is_local_name(name) => Ok(()),
-        Some(_) => Err(format!("{name} is already known")),
+        Some(_) => Err(format!("{} is already known", written_name(name))),
     }
+}
+
+/// The name in the generated code of a new variable `name`.
+fn release_variable(syms: &mut Symbols, name: &str) -> Result<String, String> {
+    release(syms, name)?;
+    let real = variable_name(name);
+    if real != name {
+        release(syms, &real)?;
+    }
+    Ok(real)
 }
 
 /// `{ string -> ... }`: a block that defines a value starts with its type and `->`.
@@ -198,7 +208,7 @@ pub fn work(
                 })
             };
             let name = match &identifier.kind {
-                Identifier(n) => n.clone(),
+                Identifier(n) => variable_name(n),
                 _ => return Err("Expected identifier in declaration".into()),
             };
             syms.push(&name, Symbol::Variable(inferred.clone(), true, false));
@@ -249,16 +259,16 @@ pub fn work(
                     let value: Vec<crate::compiler::nesting::Context> = body[skip..].to_vec();
                     let nodes = crate::compiler::visitor::block(&value, syms);
 
-                    release(syms, name)?;
+                    let name = release_variable(syms, name)?;
                     probe::declare(What::Variable, identifier, Some(&block_ty), syms);
                     let ty = Some(Box::new(block_ty));
-                    syms.push(name, Symbol::Variable(ty.clone(), true, false));
+                    syms.push(&name, Symbol::Variable(ty.clone(), true, false));
                     syms.clear_export();
 
                     return Ok(Node::BlockDecl(
                         Variable {
                             _type: ty,
-                            identifier: name.clone(),
+                            identifier: name,
                             hopeless: false,
                         },
                         nodes,
@@ -296,9 +306,9 @@ pub fn work(
                 }
                 fname
             } else {
-                release(syms, name)?;
+                let name = release_variable(syms, name)?;
                 probe::declare(What::Variable, identifier, def_type.as_deref(), syms);
-                name.clone()
+                name
             };
 
             syms.clear_export();

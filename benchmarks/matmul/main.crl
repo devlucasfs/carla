@@ -22,20 +22,23 @@ ulong solve = fn(ulong n) {
         i++;
     }
 
+    let sums := alloc(n * 8) as ulong*;
     let total := 0 as ulong;
     let row := 0 as ulong;
     while row < n {
         let col := 0 as ulong;
-        while col < n {
-            let sum := 0 as ulong;
-            let k := 0 as ulong;
-            while k < n {
-                sum += a[row * n + k] * b[k * n + col];
-                k++;
-            }
-            total += sum ^ col;
-            col++;
+        while col < n { sums[col] = 0 as ulong; col++; }
+
+        let k := 0 as ulong;
+        while k < n {
+            let x := a[row * n + k];
+            let other := b + k * n;
+            col = 0 as ulong;
+            while col < n { sums[col] = sums[col] + x * other[col]; col++; }
+            k++;
         }
+        col = 0 as ulong;
+        while col < n { total += sums[col] ^ col; col++; }
         row++;
     }
     total

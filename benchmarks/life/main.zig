@@ -1,51 +1,56 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn step(now: []u8, after: []u8, side: u64) void {
-    var y: u64 = 1;
-    while (y < side - 1) {
-        var x: u64 = 1;
-        while (x < side - 1) {
-            const at: u64 = y * side + x;
-            const around: u64 = @as(u64, now[at - side - 1]) + @as(u64, now[at - side]) + @as(u64, now[at - side + 1]) + @as(u64, now[at - 1]) + @as(u64, now[at + 1]) + @as(u64, now[at + side - 1]) + @as(u64, now[at + side]) + @as(u64, now[at + side + 1]);
-            if (around == 3 or (around == 2 and @as(u64, now[at]) == 1)) {
-                after[at] = 1;
-            } else {
-                after[at] = 0;
-            }
-            x += 1;
+const lanes = 16;
+
+// 16 places at a time
+fn part(up: *const [lanes + 2]u8, mid: *const [lanes + 2]u8, down: *const [lanes + 2]u8, out: *[lanes]u8) void {
+    var made: [lanes]u8 = undefined;
+    for (&made, 1..) |*to, x| {
+        const around = up[x - 1] +% up[x] +% up[x + 1] +% mid[x - 1] +% mid[x + 1] +% down[x - 1] +% down[x] +% down[x + 1];
+        to.* = @intFromBool((around | mid[x]) == 3);
+    }
+    out.* = made;
+}
+
+fn step(now: []const u8, after: []u8, side: usize) void {
+    for (1..side - 1) |y| {
+        const row = y * side;
+        var x: usize = 0;
+        while (true) {
+            part(now[row - side + x ..][0 .. lanes + 2], now[row + x ..][0 .. lanes + 2], now[row + side + x ..][0 .. lanes + 2], after[row + x + 1 ..][0..lanes]);
+            if (x == side - 2 - lanes) break;
+            x = @min(x + lanes, side - 2 - lanes); // the last part has some of the ones before
         }
-        y += 1;
     }
 }
 
 fn solve(n: u64) u64 {
-    const side: u64 = 512;
-    const a = std.heap.page_allocator.alloc(u8, side * side) catch unreachable;
-    @memset(a, 0);
-    const b = std.heap.page_allocator.alloc(u8, side * side) catch unreachable;
-    @memset(b, 0);
+    const side = 512;
+    const a = array(u8, side * side);
+    const b = array(u8, side * side);
     var seed: u64 = 42;
-    var i: u64 = 0;
-    while (i < side * side) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        a[i] = @truncate((seed >> 16) & 1);
-        i += 1;
-    }
-    var generation: u64 = 0;
-    while (generation < n) {
+    for (a) |*x| x.* = @truncate(next(&seed) >> 16 & 1);
+    for (0..n) |_| {
         step(a, b, side);
         step(b, a, side);
-        generation += 1;
     }
     var alive: u64 = 0;
-    i = 0;
-    while (i < side * side) {
-        alive += @as(u64, a[i]);
-        i += 1;
-    }
+    for (a) |x| alive += x;
     return alive;
 }
+
+fn next(seed: *u64) u64 {
+    seed.* = (seed.* * 1103515245 + 12345) % 2147483648;
+    return seed.*;
+}
+
+fn array(comptime T: type, n: usize) []T {
+    const a = std.heap.page_allocator.alloc(T, n) catch unreachable;
+    @memset(a, 0);
+    return a;
+}
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

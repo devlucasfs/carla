@@ -1,42 +1,34 @@
-fn insertion_sort(a: &mut [u64], size: u64) {
-    let mut i: u64 = 1;
-    while i < size {
-        let x = a[i as usize];
+// While eight numbers are bigger, all of them move at once
+fn insertion_sort(a: &mut [u64]) {
+    for i in 1..a.len() {
+        let x = a[i];
         let mut j = i;
-        while j > 0 && a[(j - 1) as usize] > x {
-            a[j as usize] = a[(j - 1) as usize];
+        while j >= 8 && a[j - 8] > x {
+            a.copy_within(j - 8..j, j - 7);
+            j -= 8;
+        }
+        while j > 0 && a[j - 1] > x {
+            a[j] = a[j - 1];
             j -= 1;
         }
-        a[j as usize] = x;
-        i += 1;
+        a[j] = x;
     }
-}
-
-fn fill(a: &mut [u64], size: u64) {
-    let mut seed: u64 = 42;
-    let mut i: u64 = 0;
-    while i < size {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        a[i as usize] = seed;
-        i += 1;
-    }
-}
-
-fn digest(a: &mut [u64], size: u64) -> u64 {
-    let mut h: u64 = 0;
-    let mut i: u64 = 0;
-    while i < size {
-        h = (h * 31 + a[i as usize]) % 1000000007;
-        i += 1;
-    }
-    h
 }
 
 fn solve(n: u64) -> u64 {
-    let mut a = vec![0u64; n as usize];
-    fill(&mut a, n);
-    insertion_sort(&mut a, n);
-    digest(&mut a, n)
+    let mut seed = 42;
+    let mut a: Vec<u64> = (0..n).map(|_| next(&mut seed)).collect();
+    insertion_sort(&mut a);
+    digest(&a)
+}
+
+fn next(seed: &mut u64) -> u64 {
+    *seed = (*seed * 1103515245 + 12345) % 2147483648;
+    *seed
+}
+
+fn digest(a: &[u64]) -> u64 {
+    a.iter().fold(0, |h, x| (h * 31 + x) % 1000000007)
 }
 fn main() {
     let mut line = String::new();

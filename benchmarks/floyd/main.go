@@ -3,39 +3,33 @@ package main
 import "fmt"
 
 func solve(n uint64) uint64 {
-	dist := make([]uint64, n*n)
 	seed := uint64(42)
-	i := uint64(0)
-	for i < n*n {
-		seed = (seed*1103515245 + 12345) % 2147483648
-		dist[i] = (seed>>16)%10000 + 1
-		i++
+	dist := make([]uint64, n*n)
+	for i := range dist {
+		dist[i] = (next(&seed)>>16)%10000 + 1
 	}
-	k := uint64(0)
-	for k < n {
-		i = 0
-		for i < n {
-			first := dist[i*n+k]
-			j := uint64(0)
-			for j < n {
-				through := first + dist[k*n+j]
-				if through < dist[i*n+j] {
-					dist[i*n+j] = through
-				}
-				j++
+	for k := uint64(0); k < n; k++ {
+		through := dist[k*n : (k+1)*n]
+		for i := uint64(0); i < n; i++ {
+			row := dist[i*n : (i+1)*n][:len(through)]
+			first := row[k]
+			for j, second := range through {
+				row[j] = min(row[j], first+second)
 			}
-			i++
 		}
-		k++
 	}
 	total := uint64(0)
-	i = 0
-	for i < n*n {
-		total += dist[i]
-		i++
+	for _, d := range dist {
+		total += d
 	}
 	return total
 }
+
+func next(seed *uint64) uint64 {
+	*seed = (*seed*1103515245 + 12345) % 2147483648
+	return *seed
+}
+
 func main() {
 	var n uint64
 	fmt.Scan(&n)

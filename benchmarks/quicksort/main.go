@@ -2,58 +2,59 @@ package main
 
 import "fmt"
 
-func quicksort(a []uint64, low uint64, high uint64) {
-	if low < high {
-		pivot := a[(low+high)/2]
-		i := low
-		j := high
-		for i <= j {
-			for a[i] < pivot {
-				i++
+func quicksort(a []uint64) {
+	if len(a) < 24 {
+		for i := 1; i < len(a); i++ {
+			x := a[i]
+			j := i
+			for ; j > 0 && a[j-1] > x; j-- {
+				a[j] = a[j-1]
 			}
-			for a[j] > pivot {
-				j -= 1
-			}
-			if i <= j {
-				t := a[i]
-				a[i] = a[j]
-				a[j] = t
-				i++
-				j -= 1
-			}
+			a[j] = x
 		}
-		quicksort(a, low, j)
-		quicksort(a, i, high)
+		return
 	}
+	middle := (len(a) - 1) / 2
+	a[0], a[middle] = a[middle], a[0]
+	pivot, rest, small := a[0], a[1:], 0
+	for i, x := range rest {
+		rest[i] = rest[small]
+		rest[small] = x
+		less := 0
+		if x < pivot {
+			less = 1
+		}
+		small += less
+	}
+	a[0], a[small] = a[small], a[0]
+	quicksort(a[:small])
+	quicksort(a[small+1:])
 }
 
-func fill(a []uint64, size uint64) {
+func solve(n uint64) uint64 {
 	seed := uint64(42)
-	i := uint64(0)
-	for i < size {
-		seed = (seed*1103515245 + 12345) % 2147483648
-		a[i] = seed
-		i++
+	a := make([]uint64, n+2)
+	for i := range a {
+		a[i] = next(&seed)
 	}
+	a[0] = 0
+	quicksort(a[1 : n+1])
+	return digest(a[:n+1])
 }
 
-func digest(a []uint64, size uint64) uint64 {
+func next(seed *uint64) uint64 {
+	*seed = (*seed*1103515245 + 12345) % 2147483648
+	return *seed
+}
+
+func digest(a []uint64) uint64 {
 	h := uint64(0)
-	i := uint64(0)
-	for i < size {
-		h = (h*31 + a[i]) % 1000000007
-		i++
+	for _, x := range a {
+		h = (h*31 + x) % 1000000007
 	}
 	return h
 }
 
-func solve(n uint64) uint64 {
-	a := make([]uint64, n+2)
-	fill(a, n+2)
-	a[0] = 0
-	quicksort(a, 1, n)
-	return digest(a, n+1)
-}
 func main() {
 	var n uint64
 	fmt.Scan(&n)

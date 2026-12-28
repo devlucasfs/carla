@@ -15,15 +15,15 @@ ulong read_n = fn() {
 void step = fn(ubyte* now, ubyte* after, ulong side) {
     let y := 1 as ulong;
     while y < side - 1 {
+        let up := now + .(y - 1) * side;
+        let mid := now + y * side;
+        let down := now + .(y + 1) * side;
+        let out := after + y * side;
+
         let x := 1 as ulong;
         while x < side - 1 {
-            let at := y * side + x;
-            let around := .(now[at - side - 1] as ulong) + .(now[at - side] as ulong) + .(now[at - side + 1] as ulong) + .(now[at - 1] as ulong) + .(now[at + 1] as ulong) + .(now[at + side - 1] as ulong) + .(now[at + side] as ulong) + .(now[at + side + 1] as ulong);
-            if around == 3 || .(around == 2 && .(now[at] as ulong) == 1) {
-                after[at] = 1 as ubyte;
-            } else {
-                after[at] = 0 as ubyte;
-            }
+            let around := .(up[x - 1] as ulong) + .(up[x] as ulong) + .(up[x + 1] as ulong) + .(mid[x - 1] as ulong) + .(mid[x + 1] as ulong) + .(down[x - 1] as ulong) + .(down[x] as ulong) + .(down[x + 1] as ulong);
+            out[x] = .(.(around | .(mid[x] as ulong)) == 3) as ubyte;
             x++;
         }
         y++;

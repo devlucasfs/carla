@@ -1,23 +1,22 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+const lanes = 4;
+
 fn cell(i: u64, j: u64) f64 {
     return 1 / @as(f64, @floatFromInt((i + j) * (i + j + 1) / 2 + i + 1));
 }
 
-fn times(v: []const f64, out: []f64) void {
-    for (out, 0..) |*o, i| {
-        var sum: f64 = 0;
-        for (v, 0..) |x, j| sum += cell(i, j) * x;
-        o.* = sum;
-    }
-}
-
-fn timesTransposed(v: []const f64, out: []f64) void {
-    for (out, 0..) |*o, i| {
-        var sum: f64 = 0;
-        for (v, 0..) |x, j| sum += cell(j, i) * x;
-        o.* = sum;
+// Four sums at a time, each one in its order
+fn times(comptime turned: bool, v: []const f64, out: []f64) void {
+    var i: usize = 0;
+    while (i < out.len) : (i += lanes) {
+        var sums: [lanes]f64 = @splat(0);
+        for (v, 0..) |x, j| {
+            for (&sums, 0..) |*sum, k| sum.* += (if (turned) cell(j, i + k) else cell(i + k, j)) * x;
+        }
+        const many = @min(lanes, out.len - i);
+        @memcpy(out[i..][0..many], sums[0..many]);
     }
 }
 
@@ -28,10 +27,10 @@ fn solve(n: u64) i64 {
     @memset(u, 1);
 
     for (0..10) |_| {
-        times(u, t);
-        timesTransposed(t, v);
-        times(v, t);
-        timesTransposed(t, u);
+        times(false, u, t);
+        times(true, t, v);
+        times(false, v, t);
+        times(true, t, u);
     }
 
     var uv: f64 = 0;

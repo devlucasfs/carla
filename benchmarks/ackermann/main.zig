@@ -1,19 +1,27 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-fn ackermann(m: u64, x: u64) u64 {
-    if (m == 0) {
-        return x + 1;
+// The tail calls are a loop, and one level of the recursion is inside each call
+fn ackermann(first: u64, second: u64) u64 {
+    var m = first;
+    var x = second;
+    while (m > 0) : (m -= 1) {
+        if (x == 0) {
+            x = 1;
+            continue;
+        }
+        x -= 1;
+        var k = m;
+        while (k > 0) : (k -= 1) x = if (x == 0) 1 else ackermann(k, x - 1);
+        x += 1;
     }
-    if (x == 0) {
-        return ackermann(m - 1, 1);
-    }
-    return ackermann(m - 1, ackermann(m, x - 1));
+    return x + 1;
 }
 
 fn solve(n: u64) u64 {
     return ackermann(3, n);
 }
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);

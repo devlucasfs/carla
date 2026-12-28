@@ -2,41 +2,38 @@ const std = @import("std");
 const linux = std.os.linux;
 
 fn solve(n: u64) u64 {
-    const a = std.heap.page_allocator.alloc(u8, n + 1) catch unreachable;
-    @memset(a, 0);
-    const b = std.heap.page_allocator.alloc(u8, n + 1) catch unreachable;
-    @memset(b, 0);
     var seed: u64 = 42;
-    var i: u64 = 0;
-    while (i < n) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        a[i] = @truncate((seed >> 16) & 3);
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        b[i] = @truncate((seed >> 16) & 3);
-        i += 1;
+    const a = array(u8, n);
+    const b = array(u8, n);
+    for (a, b) |*x, *y| {
+        x.* = @truncate(next(&seed) >> 16 & 3);
+        y.* = @truncate(next(&seed) >> 16 & 3);
     }
-    const row = std.heap.page_allocator.alloc(u64, n + 1) catch unreachable;
-    @memset(row, 0);
-    i = 0;
-    while (i < n) {
+    const row = array(u64, n);
+    for (a) |x| {
         var diagonal: u64 = 0;
-        var j: u64 = 0;
-        while (j < n) {
-            const above: u64 = row[j + 1];
-            if (@as(u64, a[i]) == @as(u64, b[j])) {
-                row[j + 1] = diagonal + 1;
-            } else {
-                if (row[j] > above) {
-                    row[j + 1] = row[j];
-                }
-            }
+        var left: u64 = 0;
+        for (row, b) |*cell, y| {
+            const above = cell.*;
+            left = if (x == y) diagonal + 1 else @max(above, left);
+            cell.* = left;
             diagonal = above;
-            j += 1;
         }
-        i += 1;
     }
-    return row[n];
+    return row[n - 1];
 }
+
+fn next(seed: *u64) u64 {
+    seed.* = (seed.* * 1103515245 + 12345) % 2147483648;
+    return seed.*;
+}
+
+fn array(comptime T: type, n: usize) []T {
+    const a = std.heap.page_allocator.alloc(T, n) catch unreachable;
+    @memset(a, 0);
+    return a;
+}
+
 pub fn main() !void {
     var buf: [64]u8 = undefined;
     const len = linux.read(0, &buf, buf.len);
