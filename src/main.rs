@@ -8,6 +8,7 @@ pub mod compiler;
 pub mod morgana;
 pub mod cbinds;
 pub mod lsp;
+pub mod regs;
 pub mod utils;
 
 fn main() {

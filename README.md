@@ -31,7 +31,15 @@ io.println(text);
 > [!WARNING]
 > **Carla is in alpha.** Expect breaking changes between versions, `TODO`s in the code and some debug messages in **Portuguese**. The documentation has a list of the known limitations.
 
-## What's new in 26.6
+## What's new in 26.7
+
+- **Registers with typed bits:** `reg[8] { 1: double_speed, 5: ro can_send, 4..=5: parity Parity }`, whole peripherals with `reg { 0x0: status Status }`, and functions of their own with `extend`.
+- **`carla regs`** writes them from the file that the manufacturer of the chip gives, SVD or ATDF.
+- **`asm!`** puts instructions of the processor in a function, with your variables in its registers.
+- **`enum`** for any place, and `.even` takes the type of where it goes.
+- **Faster JSON and regular expressions,** with SIMD in x86_64 and ARM64: about 4 times on average in our tests.
+
+### From 26.6
 
 - **`if` is a value:** `let kind := if age >= 18 : "adult" else "minor";`, anywhere that an expression goes.
 - **A result that nothing uses gives a warning,** and `_ = save(name);` ignores it on purpose.
@@ -273,10 +281,119 @@ called through an address
 | Word | What it does |
 | --- | --- |
 | `reg[...]` | A register, a port or an address of the hardware, down to the bit |
+| `asm!("...")` | Instructions of the processor, with your variables in its registers |
 | `volatile!` | Every read and write is done, in the order that you wrote it: for what an interrupt or the hardware changes |
 | `atomic!` | One operation that no other thread sees half done |
 | `panic!("why")` | Writes the reason and the place, and ends the program |
 | `nopanic!` | A function that always comes back |
+
+A register can have a type that says what its bits are, in the place of its size:
+
+```carla
+using Parity = enum { none, even = 2, odd };
+
+using Status  = reg[8] { 1: double_speed, 5: ro can_send, 6: w1c sent, 7: ro received };
+using Control = reg[8] {
+    1..=2: size { five, six, seven, eight } = .eight,      -- `=`: what it has after a reset
+    3:     stop { one, two },
+    4..=5: parity Parity,
+};
+
+const UCSR0A := reg[mem, 0xC0, Status];
+const UCSR0C := reg[mem, 0xC2, Control];
+
+void setup = fn() {
+    UCSR0C = { size: .eight, parity: .even };       -- one write: the others go to their reset
+    UCSR0C = { .., stop: .two };                    -- `..`: the others stay as they are
+    UCSR0C.parity = .none;                          -- only this one
+    UCSR0A.double_speed = true;                     -- `sent` gets a 0, so it isn't cleaned
+    while !UCSR0A.can_send {}
+}
+
+-- in main
+let made := Control { parity: .odd, stop: .two };   -- without a register, it's a value
+io.printf("% %\n", made as uint8, made.parity == .odd);
+```
+
+```text
+62 1
+```
+
+One bit is a `bool`, more are an `enum` or an unsigned integer. `ro` and `wo` are for bits that are only read or only written, and `w1c` for one that is cleaned by writing a 1. Writing an `ro`, a value that doesn't fit, or `..` over a `wo` is an error of compilation. `UCSR0A.*` is what the register has now, to look at many fields with only one read.
+
+A whole peripheral is a `reg` with the offset of each register. Its address can be a number or something that is only known when the program runs, and a function takes it as a pointer:
+
+```carla
+using Usart = reg {
+    0x0: status Status,
+    0x2: control Control,
+    0x4: baud uint16,
+    0x6: data uint8,
+};
+
+const USART0 := reg[mem, 0xC0, Usart];
+
+void open = fn(Usart* port, uint16 baud) {
+    port.baud = baud;
+    port.control = { size: .eight };
+}
+void put = fn(Usart* port, uint8 c) {
+    while !port.status.can_send {}
+    port.data = c;
+}
+```
+
+Many equal ones are a list: `0x08: channels .[Channel; 7] step 0x14`, and then `DMA1.channels[i].control`.
+
+They can have functions of their own, with `extend`. `self` is the register, or the peripheral:
+
+```carla
+extend Usart {
+    void put = fn(self, uint8 c) {
+        while !self.status.can_send {}
+        self.data = c;
+    }
+    void hello = fn(self) { self.put(72); self.put(105); }
+}
+```
+
+You don't have to write them. `carla regs` makes them from the file that the manufacturer of the chip gives, SVD (ARM, RISC-V, ESP32) or ATDF (AVR), with the names of the manual:
+
+```shell
+carla regs --file STM32F103xx.svd --only USART1,GPIOA --output src/chip.crl
+```
+
+`enum` is for any other place too: `.even` takes the type of where it goes, and `as` gives its number.
+
+`asm!` takes the text, then its operands: `{0}` is the first one.
+
+```carla
+ulong cycles = fn() {
+    asm!("rdtsc", "shl rdx, 32", "or rax, rdx", out(rax) ulong, clobber(rdx))      -- a type: it's the value
+}
+int ones = fn(ulong x) { asm!("popcnt {0}, {1}", out(reg) int, in(reg) x) }
+
+-- in main
+let total := 40;
+asm!("add {0}, {1}", inout(reg) total, in(reg) 2);
+io.printf("% % %\n", total, ones(0xFF00FF), cycles() > 0);
+```
+
+```text
+42 16 1
+```
+
+| Operand | What it does |
+| --- | --- |
+| `in(R) value` | The value is in `R` when the text starts. The text can't change it: for that there is `inout` |
+| `out(R) place` | What the text leaves in `R` goes to a variable or to `p.*` |
+| `out(R) type` | The same, but it's the value of the `asm!`. Only one |
+| `inout(R) place` | The two |
+| `clobber(R, ...)` | Other registers that the text changes. The flags and the memory are always included |
+
+`R` is a register (`rax`, `xmm0`, `x3`, `r24`, `a8`), or `reg` or `vreg` for any one that is free, general or of floats. An operand has the size of its type, and `{0:32}` asks for another one. Strings with a comma between them, and `;`, are separate lines, and a brace is written twice.
+
+The text is of one processor: Intel's syntax in x86_64, and what its assembler takes in ARM64, AVR, Xtensa and the ones of LLVM. In AVR, `{0:1}` is the second byte. A label is better with only a number (`1:`, `jnz 1b`), because the function can be copied into others.
 
 A `nopanic!` function that panics, or calls something that does, runs the `defer`s and returns zero. It is made at compile time: there is no table to unwind, it works in the microcontrollers, and a program without it pays nothing.
 

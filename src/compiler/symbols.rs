@@ -10,6 +10,7 @@ use crate::{
         abi,
         modules::Modules,
         patterns::{
+            bits::{BlockDef, EnumDef, Layout},
             expressions::Expr,
             concept_fn::{self, ConceptFn, Thunk},
             lambda::Arg,
@@ -44,7 +45,7 @@ struct Scope {
 /// isn't a variable there.
 pub fn variable_name(name: &str) -> String {
     match name {
-        "atomic" | "br" | "brez" | "brnz" | "call" | "call_indirect" | "export" | "extern" | "ret"
+        "asm" | "atomic" | "br" | "brez" | "brnz" | "call" | "call_indirect" | "export" | "extern" | "ret"
         | "store" | "storep" | "thread" | "unfold" | "volatile" | "reg_store" | "sreg_store"
         | "vreg_store" | "io_store" | "mem_store" | "reg_set" | "sreg_set" | "vreg_set" | "io_set"
         | "mem_set" => format!("{name}{REDECLARED}"),
@@ -88,6 +89,11 @@ impl Scope {
 pub enum Symbol {
     BType(MorganaType),
     TypeAlias(Box<CarlaType>),
+    /// `enum { ... }` and `reg[8] { ... }`: only inside of a type (see `patterns::bits`).
+    Enum(Rc<EnumDef>),
+    Layout(Rc<Layout>),
+    /// `reg { ... }`: only behind a pointer.
+    Block(Rc<BlockDef>),
     /// The `T` of a function with concepts, inside of it: a value is the address of its bytes.
     Opaque,
     Variable(Option<Box<CarlaType>>, bool, bool),

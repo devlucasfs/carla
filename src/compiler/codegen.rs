@@ -7,8 +7,8 @@ use crate::{
             STMTReturn, STMTReturnTuple, STMTReturnVoid, Unfoldable,
         }, patterns::{
             assign::{Assign, Target}, binding::Binding, concept_fn, conditional::Conditional, expressions::{
-                self, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
-            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
+                self, AsmPlace, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
+            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Access, Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
@@ -384,6 +384,45 @@ impl<'a> MorganaExpr<'a> {
                 (t, s.ty.clone())
             }
 
+            StepOp::Asm(asm) => {
+                let mut args = vec![];
+                for a in &asm.args {
+                    args.push(self.value(a)?.0);
+                }
+                let hex: String = asm.text.chars().map(|c| format!("{:02x}", c as u32 as u8)).collect();
+                let mut line = format!("asm h{hex}");
+                let mut after = vec![];
+                for p in &asm.parts {
+                    let (reg, ty) = (&p.reg, p.ty.to_morgana().to_string());
+                    let input = p.value.map(|v| format!(" {}", args[v]));
+                    let kind = if input.is_some() { "inout" } else { "out" };
+                    let input = input.unwrap_or_default();
+                    match &p.place {
+                        None => line += &format!(", in {reg} {ty}{input}"),
+                        Some(AsmPlace::Value) => line += &format!(", give {reg} {ty}"),
+                        Some(AsmPlace::At(at)) => line += &format!(", {kind} {reg} {ty}{input} {}", args[*at]),
+                        // only this new one has an address: the variable can still live in a register
+                        Some(AsmPlace::Var(name)) => {
+                            let (slot, at, new) = (fresh_name("o"), fresh_name("a"), fresh_name("v"));
+                            self.line(morgana::ir_alloc(&slot, &p.ty.to_morgana()));
+                            self.line(format!("{at} = ptr_to {slot}"));
+                            line += &format!(", {kind} {reg} {ty}{input} {at}");
+                            after.push(format!("{new} = load {slot}"));
+                            after.push(format!("store {name} {new}"));
+                        }
+                    }
+                }
+                for c in &asm.clobbers {
+                    line += &format!(", clobber {c}");
+                }
+                let t = self.fresh();
+                self.line(if s.ty.to_morgana() == MorganaType::Void { line } else { format!("{t} = {line}") });
+                for l in after {
+                    self.line(l);
+                }
+                (t, s.ty.clone())
+            }
+
             StepOp::Cast(op, from) => {
                 let (v, _) = self.value(op)?;
 
@@ -421,6 +460,16 @@ impl<'a> MorganaExpr<'a> {
                 self.register_steps
                     .insert(s.id, (r.clone(), None, start));
 
+                (t, s.ty.clone())
+            }
+
+            StepOp::LiveRead(ptr, access) => {
+                if *access == Access::Wo {
+                    return Err("this register is write-only (`wo`): it can't be read".into());
+                }
+                let (p, _) = self.value(ptr)?;
+                let t = self.fresh();
+                self.line(format!("{t} = {VOLATILE}deref {} {p}", s.ty.to_morgana().to_string()));
                 (t, s.ty.clone())
             }
 
@@ -666,6 +715,11 @@ impl<'a> MorganaExpr<'a> {
                     (if *b { "1" } else { "0" }).into(),
                     ty.clone(),
                 ),
+
+                Expr::Name(name) => {
+                    CompilerOutputs::fatal(format!("`.{name}` is a name of which `enum`? Give it a type: `T x = .{name};` or `T.{name}`"));
+                    unreachable!()
+                }
 
                 Expr::Nil => (
                     "0".into(),
@@ -2201,6 +2255,15 @@ impl Codegen {
                 require(r.check_store());
                 let (value, _) = self.eval(sym, &a.value);
                 self.emit(r.ir_store(&value));
+            }
+
+            Target::Live(ptr, access) => {
+                if *access == Access::Ro {
+                    require(Err("this register is read-only (`ro`): it can't be written".into()));
+                }
+                let (addr, _) = self.eval(sym, ptr);
+                let (value, _) = self.eval(sym, &a.value);
+                self.emit(format!("{VOLATILE}{}", morgana::ir_store_deref(&a.ty.to_morgana(), &addr, &value)));
             }
 
             Target::RegSlice(r, slice) => {

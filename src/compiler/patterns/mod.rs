@@ -40,6 +40,7 @@ pub mod jump;
 pub mod unfold;
 pub mod using;
 pub mod volatile;
+pub mod bits;
 
 macro_rules! try_pattern {
     ($iterator:expr, $errors:expr, $origin:expr, $result:expr) => {

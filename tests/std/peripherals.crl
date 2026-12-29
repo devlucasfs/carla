@@ -1,0 +1,75 @@
+-- `reg { ... }`: the registers of a peripheral, by a constant address or one of run time, in a page of memory of Linux x86_64
+const io := @import("stdio");
+
+using Mode = enum { input, output, other = 3 };
+using Status = reg[8] { 0: ready, 1..=2: mode Mode, 5: ro busy, 6: w1c done, 7: ro error };
+using Channel = reg {
+    0x0: control reg[32] { 0: on, 4..=7: speed uint8 = 2, 31: w1c ended },
+    0x4: count uint16,
+};
+using Dma = reg {
+    0x00: status Status,
+    0x02: ro version uint8,
+    0x03: wo key uint8,
+    0x04: total uint32,
+    0x08: marks .[uint8; 4],
+    0x10: channels .[Channel; 3] step 0x14,
+};
+
+const DMA1 := reg[mem, 0x10000000, Dma];
+const DMA2 := reg[mem, 0x10000100, Dma];
+const BASE := 0x10000200;
+
+uint8 at = fn(uint offset) { return .(0x10000000 as uint + offset as byte*).* as uint8; }
+void start = fn(Dma* dma, uint n) {
+    dma.channels[n].control = { on: true };
+    dma.channels[n].count = 500 + n as uint16;
+    dma.status = { .., mode: .output };
+    dma.status.ready = !dma.status.ready;
+}
+uint nth = fn(uint n) { return n * 0x100; }
+
+@_start
+int main = fn() {
+    _ = syscall! 0x9(0x10000000, 4096, 3, 0x32, -1, 0);
+    DMA1.status.ready = true;
+    DMA1.total = 1000;
+    DMA1.total += 24;
+    DMA1.key = 9;
+    DMA1.marks[2] = 7;
+    DMA1.channels[1].count = 300;
+    io.printf("% % % % %\n", at(0), DMA1.total, at(3), at(0xA), at(0x28) as int + .(at(0x29) as int) * 256);
+
+    start(DMA2, 2);
+    io.printf("% % % %\n", at(0x100), at(0x138), DMA2.channels[2].count, DMA2.channels[2].control.speed);
+
+    -- an address that is only known now
+    for int i = 0; i < 3; i++ {
+        let dma := reg[mem, 0x10000000 + nth(i as uint) as int, Dma];
+        dma.marks[i] = .(i + 1) as uint8;
+        let status := dma.status;
+        status.done = true;
+        status = { .., mode: .other };
+        if status.mode != .other || status.done { io.println("wrong"); }
+    }
+    io.printf("% % % %\n", at(8), at(0x109), at(0x20A), at(0x200));
+
+    -- the name keeps the place it had
+    let n := 0;
+    let count := DMA1.channels[n].count;
+    n = 2;
+    count = 77;
+    let now := count.*;
+    count = 78;
+    io.printf("% % %\n", now, DMA1.channels[0].count, DMA1.channels[n].count);
+
+    -- one register, by an expression
+    let where := BASE + 0x40;
+    reg[mem, where, 16] = 513;
+    reg[mem, where + 2, Status] = { mode: .output };
+    reg[mem, where + 2, Status].done = true;
+    io.printf("% % % %\n", at(0x240), at(0x241), reg[mem, where, 16], at(0x242));
+    let p := DMA2;
+    io.printf("% %\n", p.*.channels[2].count, p == DMA2);
+    return 0;
+}

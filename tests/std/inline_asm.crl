@@ -1,0 +1,58 @@
+-- `asm!`, in x86_64: registers by name or any one, places, the value, and what the text changes
+const io := @import("stdio");
+const ADD := "add {0}, {1}";
+
+ulong cycles = fn() { asm!("rdtsc", "shl rdx, 32; or rax, rdx", out(rax) ulong, clobber(rdx)) }
+int ones = fn(ulong x) { asm!("popcnt {0}, {1}", out(reg) int, in(reg) x) }
+float64 root = fn(float64 x) { asm!("sqrtsd {0}, {1}", out(vreg) float64, in(vreg) x) }
+
+-- rbx belongs to who calls: it has to come back as it was
+|uint32, uint32| vendor = fn() {
+    let a := 0 as uint32; let b := 0 as uint32; let c := 0 as uint32;
+    asm!("cpuid", inout(eax) a, out(ebx) b, out(ecx) c, clobber(edx));
+    return b, c;
+}
+
+-- a label with a name, in a function that is called from many places
+int up = fn(int x) {
+    let y := x;
+    asm!("test {0}, {0}", "jz it_was_zero", "inc {0}", "it_was_zero:", inout(reg) y);
+    return y;
+}
+
+-- only the text of an `asm!` calls it
+export int triple = fn(int x) { return x * 3; }
+int calls = fn(int x) { asm!("call triple", out(rax) int, in(rdi) x, clobber(rcx, rdx, rsi, r8, r9, r10, r11)) }
+
+@_start
+int main = fn() {
+    let x := 40;
+    asm!(ADD, inout(reg) x, in(reg) 2);
+    io.printf("% % %\n", x, ones(0xFF00FF), root(2.25));
+
+    let before := cycles();
+    io.printf("%\n", cycles() > before);
+    if var b, c := vendor(); true { io.printf("% %\n", b != 0, c != 0); }
+
+    let total := 0;
+    for int i = 0; i < 5; i++ { total += up(i) + up(i + 1); }
+    io.printf("% %\n", total, calls(14));
+
+    let list := alloc(16) as int*;
+    list[1] = 5;
+    asm!("imul {0}, {0}, 3", inout(reg) list[1]);
+    asm!("mov qword ptr [{0}], 9", in(reg) list);
+    io.printf("% %\n", list[0], list[1]);
+
+    let small := 200 as uint8; let half := 1000 as int16; let single := 5.0 as float32;
+    asm!("add {0}, 100; inc {1}; addss {2}, {2}", inout(reg) small, inout(cx) half, inout(xmm9) single);
+    io.printf("% % %\n", small as int, half as int, single as float64);
+
+    let sum := 0; let turns := 100;
+    asm!("2: add {0}, {1}; dec {1}; jnz 2b", inout(rbx) sum, inout(reg) turns);
+    io.printf("% %\n", sum, turns);
+
+    io.println(asm!("lea {0}, [rip + 3f]; jmp 4f; 3: .asciz \"one; {{two}}\"; 4:", out(reg) c_strz));
+    volatile! { asm!(""); }
+    return 0;
+}

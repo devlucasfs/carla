@@ -1,16 +1,17 @@
 use crate::{
     compiler::{
         iterator::ContextIterator,
-        nesting::Context::Common,
+        nesting::Context::{Block, Common},
         node::Node,
         patterns::{
+            bits,
             expressions::{self, BinOp, Compiled, Expr},
             incdec,
-            reg::{Loc, Slice},
+            reg::{Access, Loc, Slice},
             types::CarlaType,
         },
         scanner::{
-            AssignOp, Keywords, Token,
+            AssignOp, Keywords, PBB::Brace, Token,
             TokenKind::{
                 self, BinaryLiteral, CompoundAssign, Dec, Hexa, Identifier, Inc, Integer, Keyword,
                 Octal, Semi, Sign,
@@ -31,6 +32,8 @@ pub enum Target {
     /// `reg[reg, ax, 64] = ...` / `reg[io, 0x25] |= ...` / `reg[vreg, xmm0, 128] = ...`:
     /// the whole location.
     Reg(Loc),
+    /// The register at this address, only known when it runs.
+    Live(Compiled, Access),
     /// Part of a location:
     ///  * `reg[reg, ax, 64, 0..3] = 0b01;` only those bits, `value` is a binary literal;
     ///  * `reg[vreg, ymm0, 256, u32, 5] = x + 1;` a whole SIMD lane, which is a value of the
@@ -223,9 +226,33 @@ pub fn parse(
         _ => {}
     }
 
+    if let Expr::Bits(found, _) = &place {
+        let sign = it.next();
+        let op = match sign {
+            Some(Common(tk)) => Some(&tk.kind),
+            _ => None,
+        };
+        if found.field.mode == bits::Mode::Wo && op != Some(&Sign) {
+            return Err(format!("the field `{}` is write-only (`wo`)", found.field.name));
+        }
+        let value = match op {
+            Some(Sign) => expressions::parse(syms, it)?,
+            Some(CompoundAssign(op)) => expressions::assignment(&place, Some(bin_op(op)), syms, it)?,
+            Some(Inc) => expressions::step(&place, true, syms)?,
+            Some(Dec) => expressions::step(&place, false, syms)?,
+            _ => return Err(EXPECTED.into()),
+        };
+        let (target, ty, value) = bits::assign(found, value.expr().clone(), syms)?;
+        if let Target::Reg(loc) = &target {
+            loc.check_store()?;
+        }
+        return Ok(Node::Assign(Assign { target, ty, value: Compiled::from_expr(value) }));
+    }
+
     let (target, ty) = match &place {
         Expr::Reg(loc, ty) => (Target::Reg(loc.clone()), ty.clone()),
         Expr::Var(name, ty) => (Target::Var(name.clone()), ty.clone()),
+        Expr::Live(ptr, access, ty) => (Target::Live(Compiled::from_expr((**ptr).clone()), *access), ty.clone()),
         Expr::Deref(ptr, ty) => (
             Target::Deref(Compiled::from_expr((**ptr).clone())),
             ty.clone(),
@@ -247,6 +274,23 @@ pub fn parse(
         Target::Reg(l) => Some(l.clone()),
         _ => None,
     };
+
+    // `UCSR0C = { size: .eight };`
+    if ty.layout_def().is_some() && matches!(it.peek(), Some(Common(tk)) if tk.kind == Sign) {
+        let start = it.position();
+        it.next();
+        let next = it.next();
+        if !matches!(next, Some(Block(Brace, _))) {
+            it.def(start);
+        }
+        if let Some(Block(Brace, body)) = next {
+            if let Some(l) = &loc {
+                l.check_store()?;
+            }
+            let value = Compiled::from_expr(bits::build(syms, &ty, body.as_slice(), Some(&place))?);
+            return Ok(Node::Assign(Assign { target, ty, value }));
+        }
+    }
 
     let value = match it.next() {
         Some(Common(tk)) => match &tk.kind {

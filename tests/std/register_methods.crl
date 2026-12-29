@@ -1,0 +1,76 @@
+-- `extend` for a register with fields, a peripheral and an `enum`, in a page of memory of Linux x86_64
+const io := @import("stdio");
+
+using Parity = enum { none, even = 2, odd };
+using Status = reg[8] { 0: enabled, 1..=2: level uint8, 5: ro ready, 6: w1c done };
+using Control = reg[8] { 0..=1: parity Parity, 7: on };
+using Usart = reg { 0x0: status Status, 0x1: control Control, 0x2: data uint8, 0x4: extra .[Status; 2] };
+
+extend Parity {
+    bool any = fn(self) { return self.* != .none; }
+    Parity first = fn() { return .even; }
+}
+
+extend Status {
+    void enable = fn(self, uint8 level) {
+        self.enabled = true;
+        self.* = { .., level: level };
+    }
+    void finish = fn(self) { self.done = true; }
+    bool is_busy = fn(self) { return self.enabled && !self.ready; }
+    void restart = fn(self) { self.enabled = false; self.enable(1); }
+    Status fresh = fn() { return Status { enabled: true, level: 3 }; }
+}
+
+extend Usart {
+    void open = fn(self, Parity parity) {
+        self.control = { parity: parity, on: true };
+        self.status.enable(2);
+    }
+    void put = fn(self, uint8 c) { self.data = c; }
+    void hello = fn(self) { self.open(.odd); self.put(72); }
+    void hello = fn(self, uint8 c) { self.put(c); }
+}
+
+const USART0 := reg[mem, 0x10000000, Usart];
+const LONE := reg[mem, 0x10000010, Status];
+const RAW := reg[mem, 0x10000010, 8];
+
+uint8 at = fn(uint offset) { return .(0x10000000 as uint + offset as byte*).* as uint8; }
+void by_pointer = fn(Status* s) { s.enable(3); s.*.finish(); }
+
+@_start
+int main = fn() {
+    _ = syscall! 0x9(0x10000000, 4096, 3, 0x32, -1, 0);
+    USART0.hello();
+    io.printf("% % %\n", at(0), at(1), at(2));
+    USART0.hello(33);
+    USART0.status.restart();
+    USART0.extra[1].enable(2);
+    io.printf("% % % %\n", at(0), at(2), at(4), at(5));
+
+    RAW = -1;
+    LONE.enable(0);                             -- `done` was 1, and it isn't cleaned: it gets a 0
+    io.printf("% %\n", RAW as uint8, LONE.is_busy());
+    LONE.finish();
+    io.printf("%\n", RAW as uint8);
+    by_pointer(&LONE);
+    io.printf("%\n", RAW as uint8);
+
+    let n := 1;
+    let other := reg[mem, 0x10000000 + n * 0x20, Usart];
+    other.open(.even);
+    other.extra[n].finish();
+    let status := other.status;
+    status.finish();
+    io.printf("% % %\n", at(0x20), at(0x21), at(0x25));
+
+    let copy := LONE.*;                         -- a copy has them too
+    copy.enable(1);
+    copy.restart();
+    io.printf("% % %\n", copy as uint8, RAW as uint8, Status.fresh() as uint8);
+    LONE = Status.fresh();
+    let p := USART0.control.parity;
+    io.printf("% % % %\n", RAW as uint8, p.any(), USART0.control.parity::any(), Parity.first());
+    return 0;
+}

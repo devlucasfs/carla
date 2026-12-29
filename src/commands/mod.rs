@@ -7,6 +7,7 @@ pub mod help;
 pub mod init;
 pub mod pkg;
 pub mod lsp;
+pub mod regs;
 
 pub const COMMANDS: &[Command] = &[
     version::VERSION, help::HELP,
@@ -14,7 +15,7 @@ pub const COMMANDS: &[Command] = &[
     build::BUILD,
     upload::UPLOAD,
 
-    init::INIT, pkg::PKG,
+    init::INIT, pkg::PKG, regs::REGS,
 
     lsp::LSP,
 ];

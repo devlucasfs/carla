@@ -52,7 +52,7 @@ use crate::compiler::{
         PBB::Paren,
         TokenKind::{Integer, Semi, String as Str},
     },
-    symbols::{Symbol::{BType, TypeAlias}, Symbols},
+    symbols::{Symbol::{self, BType, TypeAlias}, Symbols},
 };
 use crate::{compiler::abi, morgana::MorganaType};
 
@@ -360,7 +360,7 @@ pub fn kind_of(ty: &CarlaType) -> Result<Kind, String> {
     match symbol {
         TypeAlias(inner) => kind_of(inner),
         BType(MorganaType::Integer(_)) => Ok(Kind::Int { size: size()?, signed: true }),
-        BType(MorganaType::UInteger(_)) => Ok(Kind::Int { size: size()?, signed: false }),
+        BType(MorganaType::UInteger(_)) | Symbol::Enum(_) | Symbol::Layout(_) => Ok(Kind::Int { size: size()?, signed: false }),
         BType(MorganaType::Float(_)) => Ok(Kind::Float { size: size()? }),
         BType(MorganaType::Ptr) => Ok(Kind::Pointer),
         BType(MorganaType::Void) => Ok(Kind::Void),

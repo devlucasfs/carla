@@ -13,6 +13,7 @@ use crate::{
         node::Node::{self, Expression, STMTReturnTuple},
         panic,
         patterns::{
+            bits::{self, Bits},
             concept_fn,
             conditional::{self, Conditional},
             lambda::Arg,
@@ -24,7 +25,7 @@ use crate::{
             self,
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
-            Keywords::{As, Atomic, Fn as FnKw, If, Panic, Reg, RegOk, Syscall, Thread},
+            Keywords::{As, Asm as AsmKw, Atomic, Fn as FnKw, If, Panic, Reg, RegOk, Syscall, Thread},
             MathOp::{self, Minus},
             PBB::{Brace, Bracket, Paren},
             Token,
@@ -175,6 +176,12 @@ pub enum Expr {
     String(String, CarlaType),
     Boolean(bool, CarlaType),
     Nil,
+    /// `.even`, until it is known of which `enum`.
+    Name(String),
+    /// What is in the hardware at this address, that is only known when it runs.
+    Live(Box<Expr>, reg::Access, CarlaType),
+    /// `place.field`
+    Bits(Box<Bits>, CarlaType),
     Var(String, CarlaType),
     Pointer(String, CarlaType),
     Call(String, Vec<Expr>, CarlaType),
@@ -183,6 +190,7 @@ pub enum Expr {
     /// `atomic! op(...)` or `thread! op(...)`: the instruction of Morgana, the type in the memory (when it
     /// has one), the arguments and what it gives.
     Machine(String, Option<CarlaType>, Vec<Expr>, CarlaType),
+    Asm(Box<Asm<Expr>>, CarlaType),
     Unary(UnOp, Box<Expr>, CarlaType),
     Binary(BinOp, Box<Expr>, Box<Expr>, CarlaType),
     Cast(Box<Expr>, CarlaType),
@@ -200,10 +208,42 @@ pub enum Expr {
     If(Box<Conditional>, CarlaType),
 }
 
+/// Where what comes out of an `asm!` goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AsmPlace {
+    Var(String),
+    /// The address, in `args`.
+    At(usize),
+    /// It's the value of the `asm!`.
+    Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsmPart {
+    pub reg: String,
+    pub ty: CarlaType,
+    /// What goes in, in `args`.
+    pub value: Option<usize>,
+    pub place: Option<AsmPlace>,
+}
+
+/// `asm!("...", in(reg) x, out(rax) y, clobber(rdx))`, see `Parser::asm`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asm<T> {
+    pub text: String,
+    pub parts: Vec<AsmPart>,
+    pub clobbers: Vec<String>,
+    pub args: Vec<T>,
+}
+
 impl Expr {
     pub fn ty(&self) -> CarlaType {
         match self {
             Expr::Nil => CarlaType::untyped_ptr(),
+            Expr::Name(name) => CarlaType {
+                base: Some(Base { id: format!(".{name}"), symbol: Const(Box::new(Expr::Nil), Default::default(), false) }),
+                ..Default::default()
+            },
             Expr::Integer(_, t)
             | Expr::Big(_, t)
             | Expr::Float(_, _, t)
@@ -216,6 +256,9 @@ impl Expr {
             | Expr::CallIndirect(_, _, t)
             | Expr::Syscall(_, _, t)
             | Expr::Machine(_, _, _, t)
+            | Expr::Asm(_, t)
+            | Expr::Bits(_, t)
+            | Expr::Live(_, _, t)
             | Expr::Unary(_, _, t)
             | Expr::Binary(_, _, _, t)
             | Expr::Cast(_, t)
@@ -241,6 +284,7 @@ impl Expr {
                 | Expr::String(..)
                 | Expr::Boolean(..)
                 | Expr::Nil
+                | Expr::Name(..)
         )
     }
 
@@ -261,6 +305,9 @@ impl Expr {
                 | Expr::Syscall(_, args, _)
                 | Expr::Machine(_, _, args, _)
                 | Expr::Pack(args, _) => all(args),
+                Expr::Asm(a, _) => all(&a.args),
+                Expr::Bits(b, _) => b.read.any(is),
+                Expr::Live(ptr, ..) => ptr.any(is),
                 Expr::CallIndirect(callee, args, _) => callee.any(is) || all(args),
                 Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => x.any(is),
                 Expr::Binary(_, l, r, _) => l.any(is) || r.any(is),
@@ -359,6 +406,8 @@ pub enum StepOp {
     CallIndirect(Operand, Vec<Operand>),
     Syscall(u64, Vec<Operand>),
     Machine(String, Option<CarlaType>, Vec<Operand>),
+    Asm(Box<Asm<Operand>>),
+    LiveRead(Operand, reg::Access),
     Cast(Operand, CarlaType),
     Deref(Operand),
     AddrOfTemp(Operand),
@@ -488,6 +537,16 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
         Expr::Machine(op, inside, args, t) => {
             let a = lower_all(args, out);
             emit(out, t, StepOp::Machine(op.clone(), inside.clone(), a))
+        }
+        Expr::Bits(b, _) => lower(&b.read, out),
+        Expr::Live(ptr, access, t) => {
+            let a = lower(ptr, out);
+            emit(out, t, StepOp::LiveRead(a, *access))
+        }
+        Expr::Asm(a, t) => {
+            let args = lower_all(&a.args, out);
+            let same = Asm { text: a.text.clone(), parts: a.parts.clone(), clobbers: a.clobbers.clone(), args };
+            emit(out, t, StepOp::Asm(Box::new(same)))
         }
         Expr::Cast(x, t) => {
             let a = lower(x, out);
@@ -855,6 +914,17 @@ fn type_binary(
         return Ok(bool_ty.clone());
     }
 
+    if is_named_bits(l) || is_named_bits(r) {
+        let (a, b) = (l.to_string(), r.to_string());
+        if a != b {
+            return Err(format!("operator `{}` between a `{a}` and a `{b}` (no implicit conversion; use `as`)", op.symbol()));
+        }
+        if !op.is_comparison() {
+            return Err(format!("operator `{}` isn't for a `{a}`: use `as` to have its number", op.symbol()));
+        }
+        return Ok(bool_ty.clone());
+    }
+
     if matches!(op, BinOp::Eq | BinOp::Ne) && is_ptr(l) && is_ptr(r) {
         if is_fn_ref(l) != is_fn_ref(r) && !is_untyped_ptr(l) && !is_untyped_ptr(r) {
             return Err(format!(
@@ -896,7 +966,24 @@ fn type_binary(
     })
 }
 
+/// An `enum` or a register with fields: only the same type goes in its place.
+fn is_named_bits(ty: &CarlaType) -> bool {
+    ty.enum_def().is_some() || ty.layout_def().is_some()
+}
+
 fn adapt(lit: Expr, to: &CarlaType) -> Result<Expr, String> {
+    if let Expr::Name(name) = &lit {
+        let Some(def) = to.enum_def() else {
+            return Ok(lit);
+        };
+        return match def.value(name) {
+            Some(v) => Ok(Expr::Integer(v, to.clone())),
+            None => Err(format!("`{}` has no `.{name}`: it has {}", to.to_string(), def.list())),
+        };
+    }
+    if is_named_bits(to) && matches!(lit, Expr::Integer(..) | Expr::Big(..)) {
+        return Ok(lit);
+    }
     if let Expr::If(mut c, ty) = lit {
         if !c.is_literal() {
             return Ok(Expr::If(c, ty));
@@ -957,7 +1044,7 @@ pub fn adapt_branch(value: &Compiled, to: &CarlaType) -> Result<Compiled, String
 /// `return 2;`) takes that type. Anything else comes back as it is, for the caller to check.
 pub fn adapt_float(value: &Compiled, to: &CarlaType) -> Compiled {
     match value {
-        _ if value.expr().is_literal() && (is_float_ty(to) || wide_int(to).is_some()) => match adapt(value.expr().clone(), to) {
+        _ if value.expr().is_literal() && (is_float_ty(to) || wide_int(to).is_some() || to.enum_def().is_some()) => match adapt(value.expr().clone(), to) {
             Ok(e) => Compiled::from_expr(e),
             Err(e) => {
                 CompilerOutputs::fatal(e);
@@ -974,6 +1061,15 @@ pub fn adapt_case(value: &Compiled, to: &CarlaType) -> Result<Compiled, String> 
     let int = |t: &CarlaType| morgana_of(t).filter(is_int);
     if int(to).is_none() {
         return Ok(adapt_float(value, to));
+    }
+
+    if is_named_bits(to) {
+        let value = adapt(value.expr().clone(), to)?;
+        let (got, want) = (value.ty().to_string(), to.to_string());
+        if got != want {
+            return Err(format!("a `case` of type `{got}` in a `switch` over a `{want}`"));
+        }
+        return Ok(Compiled::from_expr(value));
     }
 
     let value = match value {
@@ -1295,7 +1391,7 @@ fn cast_allowed(from: &CarlaType, to: &CarlaType) -> bool {
         || (is_word(from) && to_ptr)
 }
 
-fn literal_int(e: &Expr) -> Option<i128> {
+pub fn literal_int(e: &Expr) -> Option<i128> {
     match e {
         Expr::Integer(v, _) => Some(*v),
         Expr::Boolean(b, _) => Some(*b as i128),
@@ -1376,7 +1472,7 @@ fn make_cast(x: Expr, to: CarlaType, syms: &Symbols) -> Result<Expr, String> {
     Ok(Expr::Cast(Box::new(x), to))
 }
 
-fn as_pointer(ty: &CarlaType) -> Option<CarlaType> {
+pub fn as_pointer(ty: &CarlaType) -> Option<CarlaType> {
     if ty.levels > 0 {
         return Some(ty.clone());
     }
@@ -1569,6 +1665,7 @@ pub fn layout(t: &CarlaType) -> Result<(i128, i128), String> {
     } else if let Some(base) = &t.base {
         match &base.symbol {
             BType(m) => layout_morgana(m)?,
+            Symbol::Enum(_) | Symbol::Layout(_) => layout_morgana(&t.to_morgana())?,
             TypeAlias(alias) => layout(alias.as_ref())?,
             Symbol::Opaque => {
                 return Err(format!(
@@ -1882,6 +1979,8 @@ pub fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
     }
 
     match arg {
+        Expr::Name(name) => return param.enum_def().and_then(|def| def.value(name)).map(|_| 0),
+        Expr::Integer(..) | Expr::Big(..) if is_named_bits(param) => return None,
         Expr::Integer(v, _) if is_int_ty(param) && check_fits(*v, param).is_ok() => {
             return Some(1)
         }
@@ -1964,7 +2063,7 @@ fn check_floats(label: &str, params: &[CarlaType], args: Vec<Expr>) -> Result<Ve
             let Some(param) = params.get(i) else {
                 return Ok(arg);
             };
-            let adapts = is_float_ty(param) || wide_int(param).is_some();
+            let adapts = is_float_ty(param) || wide_int(param).is_some() || matches!(arg, Expr::Name(_));
             let arg = if adapts { adapt(arg, param)? } else { arg };
             same_float(&arg.ty(), param).map_err(|e| format!("argument {} of `{label}`: {e}", i + 1))?;
             Ok(arg)
@@ -2240,7 +2339,13 @@ fn pack_any(syms: &Symbols, id: &str, extra: Vec<Expr>) -> Result<Expr, String> 
             ));
         }
 
-        let ty = value.ty();
+        let mut value = value;
+        let mut ty = value.ty();
+        // what prints a value doesn't know the types of the program: it gets the number
+        if is_named_bits(&ty) {
+            ty = reg::int_type(syms, ty.enum_def().map_or_else(|| ty.layout_def().map_or(8, |l| l.bits), |e| e.bits), false)?;
+            value = Expr::Cast(Box::new(value), ty.clone());
+        }
         if is_void(&ty) || !ty.dim.is_empty() {
             return Err(format!(
                 "variadic argument {} of `{id}` is a `{}`, which can't go in a `[]any`",
@@ -2344,11 +2449,24 @@ fn type_name(syms: &Symbols, ty: &CarlaType) -> Result<Expr, String> {
 /// argument: integer literals adapt, `nil` goes into a pointer, anything else needs `as`).
 /// An inner `{ ... }` without a type name takes the type of its slot, so
 /// `.[.[int8; 2]; 2] { { 0, 1 }, { 2, 3 } }` works.
+/// Can a field of `width` bits be one of these?
+pub fn is_unsigned(ty: &CarlaType, width: u32) -> bool {
+    matches!(morgana_of(ty), Some(MorganaType::UInteger(bits @ ..=64)) if bits as u32 >= width) && !is_named_bits(ty)
+}
+
+/// Can it be a whole register of a peripheral?
+pub fn is_register_int(ty: &CarlaType) -> bool {
+    matches!(morgana_of(ty), Some(MorganaType::Integer(..=64) | MorganaType::UInteger(..=64)))
+}
+
 fn build_constructor(
     syms: &mut Symbols,
     ty: &CarlaType,
     body: &[Context],
 ) -> Result<Expr, String> {
+    if ty.layout_def().is_some() {
+        return bits::build(syms, ty, body, None);
+    }
     let Some(shape) = ty.shape() else {
         return Err(format!(
             "`{}` can't be built with `{{ ... }}`: only tuples and arrays can",
@@ -2448,6 +2566,7 @@ pub fn starts_with(kind: &TokenKind) -> bool {
         kind,
         Identifier(_)
             | Keyword(Syscall)
+            | Keyword(AsmKw)
             | Keyword(Atomic)
             | Keyword(Thread)
             | Keyword(Panic)
@@ -2476,11 +2595,13 @@ pub fn starts_with(kind: &TokenKind) -> bool {
 struct Parser<'a, 'c> {
     syms: &'a mut Symbols,
     it: &'a mut ContextIterator<'c>,
+    /// This is the left side of an assignment: a write-only field can be there.
+    place: bool,
 }
 
 impl<'a, 'c> Parser<'a, 'c> {
     fn new(syms: &'a mut Symbols, it: &'a mut ContextIterator<'c>) -> Self {
-        Self { syms, it }
+        Self { syms, it, place: false }
     }
 
     fn at(&mut self, kind: &TokenKind) -> bool {
@@ -2620,12 +2741,15 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Expr::RegSliceGet(r, s, t) if r.is_whole_lane(&s) => {
                             Expr::RegSliceGet(r, s, t)
                         }
-                        Expr::Reg(..) => {
-                            return Err("`reg[..]` without a slice is already a value; `.*` only \
-                                        reads a slice (`reg[reg, ax, 64, 0..3].*`)"
-                                .into())
+                        // what the register has now, for a `let` that isn't another name of it
+                        place @ (Expr::Reg(..) | Expr::Live(..)) => {
+                            let ty = place.ty();
+                            Expr::Cast(Box::new(place), ty)
                         }
-                        other => make_deref(other)?,
+                        other => match bits::pointed(&other) {
+                            Some(register) => register,
+                            None => make_deref(other)?,
+                        },
                     };
                     continue;
                 }
@@ -2633,6 +2757,37 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let Some(member) = self.next_identifier() else {
                     return Err("Expected a function name or `*` after '.'".into());
                 };
+                // `port.open()` and `self.ready`, by the pointer. Its own functions come first
+                let own = abi::extension_symbol(&lhs.ty(), member);
+                if self.syms.lookup(&own).is_none() {
+                    if let Some(register) = bits::pointed(&lhs) {
+                        lhs = register;
+                    } else if let (true, Some((ptr, _))) = (matches!(self.it.peek(), Some(Block(Paren, _))), bits::block_of(&lhs)) {
+                        lhs = make_deref(ptr)?;
+                    }
+                }
+                if !matches!(self.it.peek(), Some(Block(Paren, _))) {
+                    if let Some((ptr, block)) = bits::block_of(&lhs) {
+                        let register = block.wanted(member, &ptr)?;
+                        let index = match register.many {
+                            Some(_) if self.at_bracket() => {
+                                let Some(Block(_, inner)) = self.it.next() else { unreachable!() };
+                                Some(self.group(inner)?)
+                            }
+                            _ => None,
+                        };
+                        lhs = bits::register(ptr, register, index, self.syms)?;
+                        continue;
+                    }
+                    if let Some(found) = bits::access(&lhs, member, self.syms)? {
+                        if found.field.mode == bits::Mode::Wo && matches!(lhs, Expr::Reg(..) | Expr::Live(..)) && !self.place {
+                            return Err(format!("the field `{member}` is write-only (`wo`)"));
+                        }
+                        let ty = found.field.ty.clone();
+                        lhs = Expr::Bits(Box::new(found), ty);
+                        continue;
+                    }
+                }
                 let owner = lhs.ty();
                 lhs = self.extended_call(&owner, Some(lhs), member, false)?;
                 continue;
@@ -2678,6 +2833,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn prefix(&mut self, token: &Token) -> Result<Expr, String> {
         match &token.kind {
             Keyword(Syscall) => self.syscall(),
+            Keyword(AsmKw) => self.asm(),
             Keyword(Atomic) => self.atomic(),
             Keyword(Thread) => self.thread(),
             Keyword(Panic) => self.panic(token),
@@ -2726,6 +2882,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
                 match self.it.next() {
                     Some(Block(Paren, inner)) => self.group(inner),
+                    Some(Common(Token { kind: Identifier(name), .. })) => Ok(Expr::Name(name.clone())),
                     _ => Err("Expected `(` or `[` after `.` at the start of an expression (e.g. `.(1 + 3) * 2` or `.[int32; 2] { 1, 2 }`)".into()),
                 }
             }
@@ -2753,7 +2910,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             None => return Err("Expected a value after `&` (pointer operator)".into()),
             Some(Block(Paren, inner)) => self.group(inner)?,
             Some(Common(tk)) => match &tk.kind {
-                Identifier(id) if id != "sizeof" && self.extension_owner_of(id).is_none() => {
+                Identifier(id) if id != "sizeof" && self.extension_owner_of(id).is_none() && self.syms.constant(id).is_none() => {
                     let (name, label) = self.resolve_name(id)?;
                                 if !matches!(self.it.peek(), Some(Block(Paren, _))) {
                         match self.syms.lookup(&name) {
@@ -2780,6 +2937,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             Expr::Var(name, ty) => Ok(Expr::Pointer(name, ty.pointer_to())),
             Expr::Deref(ptr, _) if !points_into_temp(&ptr) => Ok(*ptr),
             Expr::RegSlice(..) => Err(BARE_SLICE.into()),
+            Expr::Live(ptr, ..) => Ok(*ptr),
+            place @ Expr::Reg(..) if place.ty().layout_def().is_some() => {
+                bits::address(&place, self.syms)?.ok_or_else(|| "it has no address".into())
+            }
             other => Err(format!(
                 "`&` can't take the address of a temporary value of type `{}`; use `&&`",
                 other.ty().to_string()
@@ -3090,6 +3251,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(member) = self.next_identifier() else {
             return Err(err());
         };
+        if owner.enum_def().is_some() && !matches!(self.it.peek(), Some(Block(Paren, _))) {
+            return adapt(Expr::Name(member.into()), &owner);
+        }
 
         self.extended_call(&owner, None, member, false)
     }
@@ -3149,7 +3313,10 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut args = pack_variadic(self.syms, &full, args)?;
 
         if let Some(receiver) = receiver {
-            let this = self_ref(receiver, by_temp)?;
+            let this = match bits::address(&receiver, self.syms)? {
+                Some(at) => at,
+                None => self_ref(receiver, by_temp)?,
+            };
             let this = match &generic {
                 Some(g) => make_cast(this, g.pointer_to(), self.syms)?,
                 None => this,
@@ -3175,15 +3342,11 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn arguments(&mut self, id: &str) -> Result<Vec<Expr>, String> {
-        let (args, name) = self.arguments_and_name(id)?;
-        match name {
-            Some(name) => Err(format!("`{id}` doesn't take a `.{name}`")),
-            None => Ok(args),
-        }
+        Ok(self.arguments_and_name(id, false)?.0)
     }
 
-    /// The arguments of a call and, if the last one is a dot and a name (`.monotonic`), that name.
-    fn arguments_and_name(&mut self, id: &str) -> Result<(Vec<Expr>, Option<String>), String> {
+    /// The arguments of a call and, if it is `named` and the last one is a dot and a name (`.monotonic`), that name.
+    fn arguments_and_name(&mut self, id: &str, named: bool) -> Result<(Vec<Expr>, Option<String>), String> {
         let err = format!("Invalid {id} call");
         let Some(Block(Paren, ctx)) = self.it.next() else {
             return Err(err);
@@ -3193,7 +3356,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut sub = ContextIterator::new(ctx.as_slice(), 0);
         while sub.remaining() > 0 {
             if let [Common(dot), Common(name), rest @ ..] = &ctx.as_slice()[sub.position()..] {
-                if let (Dot, Identifier(name)) = (&dot.kind, &name.kind) {
+                if let (true, Dot, Identifier(name)) = (named, &dot.kind, &name.kind) {
                     if !rest.is_empty() {
                         return Err(format!("`.{name}` has to be the last argument of `{id}`"));
                     }
@@ -3223,7 +3386,36 @@ impl<'a, 'c> Parser<'a, 'c> {
                ));
            };
 
-           let mut sub = ContextIterator::new(ctx.as_slice(), 0);
+           let named = bits::type_in_location(self.syms, ctx.as_slice()).map_err(|e| format!("`{kw}[...]`: {e}"))?;
+           let size = named.as_ref().map(|(ty, ..)| Integer(ty.layout_def().map_or(8, |l| l.bits as i128)));
+           let mut plain: Vec<Context> = vec![];
+           if let (Some((_, from, to)), Some(size)) = (&named, size) {
+               let Common(token) = &ctx[*from] else { unreachable!() };
+               plain.extend_from_slice(&ctx[..*from]);
+               plain.push(Common(Token { kind: size, ..token.clone() }));
+               plain.extend_from_slice(&ctx[*to..]);
+           }
+
+           if named.is_none() {
+               plain.extend_from_slice(ctx.as_slice());
+           }
+           let mut address = None;
+           if matches!(plain.first(), Some(Common(t)) if t.kind == Identifier("mem".into())) {
+               let end = plain.iter().skip(2).position(|c| matches!(c, Common(t) if t.kind == Comma)).map_or(plain.len(), |n| n + 2);
+               let single = matches!(plain.get(2..end), Some([Common(t)]) if reg::number(&t.kind).is_some());
+               if let (false, Some(at), Some(Common(comma))) = (single, plain.get(2..end).filter(|a| !a.is_empty()), plain.get(1)) {
+                   let value = self.group(at).map_err(|e| format!("`{kw}[...]`: the address: {e}"))?;
+                   // the rest is read as with any other address
+                   let shown = literal_int(&value).unwrap_or(0);
+                   if literal_int(&value).is_none() {
+                       address = Some(value);
+                   }
+                   let token = Common(Token { kind: Integer(shown), ..comma.clone() });
+                   plain.splice(2..end, [token]);
+               }
+           }
+
+           let mut sub = ContextIterator::new(&plain, 0);
            let mut toks: Vec<&TokenKind> = vec![];
            while let Some(c) = sub.next() {
                match c {
@@ -3245,6 +3437,30 @@ impl<'a, 'c> Parser<'a, 'c> {
            }
 
            let (l, slice) = checked.map_err(|e| format!("`reg[...]`: {e}"))?;
+           let block = named.as_ref().is_some_and(|(ty, ..)| ty.block_def().is_some());
+           if block && (!l.is_mem() || l.access != reg::Access::Rw || slice.is_some()) {
+               return Err("`reg[...]`: a peripheral is only `reg[mem, address, T]`".into());
+           }
+           if let Some(at) = address {
+               if slice.is_some() {
+                   return Err("`reg[..., lo..hi]` needs an address that is a number: with one of run time, use a type with fields (`reg[8] { ... }`)".into());
+               }
+               let ty = match named {
+                   Some((ty, ..)) => ty,
+                   None => reg::int_type(self.syms, l.bits, true)?,
+               };
+               return bits::at_address(at, &ty, l.access, self.syms).map_err(|e| format!("`reg[...]`: {e}"));
+           }
+           if let Some((ty, ..)) = named {
+               if slice.is_some() || l.is_vreg() {
+                   return Err("`reg[...]`: a type with fields is for a whole register, that isn't a `vreg`".into());
+               }
+               if let (true, reg::Space::Mem(at)) = (block, &l.space) {
+                   let at = Expr::Integer(*at as i128, builtin(self.syms, "uint")?);
+                   return Ok(Expr::Cast(Box::new(at), ty.pointer_to()));
+               }
+               return Ok(Expr::Reg(l, ty));
+           }
            match slice {
                None => {
                    let ty = reg::int_type(self.syms, l.bits, true)?;
@@ -3280,6 +3496,168 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Expr::Syscall(n, args, ret))
     }
 
+    /// `asm!("text", "more text", operands...)`: instructions of the machine, as they are written. An operand is
+    /// `in(R) value`, `out(R) place`, `inout(R) place`, or `out(R) type`, that is the value of the `asm!`. `R` is a register,
+    /// or `reg` / `vreg` for any one that is free; `{0}` in the text is the first operand. `clobber(R, ...)` is
+    /// for the other registers that the text changes.
+    fn asm(&mut self) -> Result<Expr, String> {
+        const HOW: &str = "`asm!` expects its text and then its operands, e.g. `asm!(\"add {0}, {1}\", inout(reg) x, in(reg) y)`";
+        let Some(Block(Paren, ctx)) = self.it.next() else {
+            return Err(HOW.into());
+        };
+        let mut sub = ContextIterator::new(ctx.as_slice(), 0);
+        let mut inner = Parser::new(self.syms, &mut sub);
+        let mut asm = Asm { text: String::new(), parts: vec![], clobbers: vec![], args: vec![] };
+        let mut ret = None;
+        let mut texts = 0;
+
+        while inner.it.remaining() > 0 {
+            let Some(Common(token)) = inner.it.next() else {
+                return Err(HOW.into());
+            };
+            let text = match &token.kind {
+                Str(s) => Some(s.clone()),
+                Identifier(id) if !matches!(inner.it.peek(), Some(Block(Paren, _))) => match inner.syms.constant(id) {
+                    Some(Expr::String(s, _)) => Some(s),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(text) = text {
+                if !asm.parts.is_empty() || !asm.clobbers.is_empty() {
+                    return Err("the text of an `asm!` comes before its operands".into());
+                }
+                let ty = builtin(inner.syms, DEFAULT_CSTRZ)?;
+                let Expr::String(text, _) = inner.joined(Expr::String(text, ty)) else { unreachable!() };
+                if texts > 0 {
+                    asm.text.push('\n');
+                }
+                asm.text.push_str(&text);
+                texts += 1;
+            } else if let Identifier(kind) = &token.kind {
+                if texts == 0 {
+                    return Err(HOW.into());
+                }
+                inner.asm_operand(kind, &mut asm, &mut ret)?;
+            } else {
+                return Err(HOW.into());
+            }
+            match inner.it.next() {
+                None => break,
+                Some(Common(t)) if matches!(t.kind, Comma) => {}
+                _ => return Err("Expected `,` between the parts of an `asm!`".into()),
+            }
+        }
+        if texts == 0 {
+            return Err(HOW.into());
+        }
+        check_asm_text(&asm.text, asm.parts.len())?;
+        let ty = match ret {
+            Some(ty) => ty,
+            None => builtin(self.syms, "void")?,
+        };
+        Ok(Expr::Asm(Box::new(asm), ty))
+    }
+
+    fn asm_operand(&mut self, kind: &str, asm: &mut Asm<Expr>, ret: &mut Option<CarlaType>) -> Result<(), String> {
+        let (goes_in, comes_out) = match kind {
+            "in" => (true, false),
+            "out" => (false, true),
+            "inout" => (true, true),
+            "clobber" => (false, false),
+            _ => return Err(format!("an operand of an `asm!` is in, out, inout or clobber, not `{kind}`")),
+        };
+        let Some(Block(Paren, names)) = self.it.next() else {
+            return Err(format!("Expected a register after `{kind}`, e.g. `{kind}(rax)`"));
+        };
+        let mut regs = vec![];
+        for (i, name) in names.as_slice().iter().enumerate() {
+            match name {
+                Common(t) if i % 2 == 1 && matches!(t.kind, Comma) => {}
+                Common(t) if i % 2 == 0 => match &t.kind {
+                    Identifier(name) => regs.push(name.clone()),
+                    Keyword(Reg) => regs.push("reg".into()),
+                    _ => return Err(format!("`{kind}(...)` expects the name of a register")),
+                },
+                _ => return Err(format!("`{kind}(...)` expects the name of a register")),
+            }
+        }
+        if !goes_in && !comes_out {
+            if regs.is_empty() || regs.iter().any(|r| r == "reg" || r == "vreg") {
+                return Err("`clobber(...)` expects the registers that the text changes, e.g. `clobber(rax, rdx)`".into());
+            }
+            asm.clobbers.extend(regs);
+            return Ok(());
+        }
+        let [reg] = regs.as_slice() else {
+            return Err(format!("`{kind}(...)` expects one register, or `reg` for any one that is free"));
+        };
+
+        let (ty, value, place) = if !comes_out {
+            let value = self.expr(0)?;
+            let ty = value.ty();
+            asm.args.push(value);
+            (ty, Some(asm.args.len() - 1), None)
+        } else {
+            let missing = || format!("Expected where the value goes after `{kind}({reg})`: a variable, `p.*` or, in an `out`, a type");
+            let Some(Common(token)) = self.it.next() else {
+                return Err(missing());
+            };
+            let variable = match &token.kind {
+                Identifier(id) => matches!(self.syms.lookup(&self.syms.resolve(id).unwrap_or_else(|| id.clone())), Some(Variable(..))),
+                Dot => !self.at_bracket(),
+                _ => false,
+            };
+            if !variable {
+                if goes_in {
+                    return Err(format!("`inout({reg})` expects a place that has a value: a variable or `p.*`"));
+                }
+                let Node::InternalType(ty) = types::work(token, self.syms, self.it).map_err(|_| missing())? else {
+                    return Err(missing());
+                };
+                if ret.is_some() {
+                    return Err("an `asm!` has only one value: put the others in variables (`out(rdx) high`)".into());
+                }
+                *ret = Some(ty.clone());
+                (ty, None, Some(AsmPlace::Value))
+            } else {
+                let head = self.prefix(token)?;
+                let target = self.postfix(head)?;
+                let ty = target.ty();
+                if goes_in && has_side_effects(&target) {
+                    return Err(format!("the place of an `inout({reg})` is read and written: it can't have a call"));
+                }
+                let value = goes_in.then(|| {
+                    asm.args.push(target.clone());
+                    asm.args.len() - 1
+                });
+                let place = match target {
+                    Expr::Var(name, _) => AsmPlace::Var(name),
+                    Expr::Deref(address, _) => {
+                        asm.args.push(*address);
+                        AsmPlace::At(asm.args.len() - 1)
+                    }
+                    _ => return Err(missing()),
+                };
+                (ty, value, Some(place))
+            }
+        };
+        let fits = !ty.is_opaque()
+            && (is_ptr(&ty)
+                || matches!(
+                    ty.to_morgana(),
+                    MorganaType::Integer(..=64) | MorganaType::UInteger(..=64) | MorganaType::Float(32 | 64)
+                ));
+        if !fits {
+            return Err(format!(
+                "`{kind}({reg})` takes an integer of up to 64 bits, a pointer, a float32 or a float64, not `{}`",
+                ty.to_string()
+            ));
+        }
+        asm.parts.push(AsmPart { reg: reg.clone(), ty, value, place });
+        Ok(())
+    }
+
     fn operation(&mut self, of: &str) -> Result<String, String> {
         match self.next_token().map(|tk| &tk.kind) {
             Some(Identifier(op)) => Ok(op.clone()),
@@ -3304,7 +3682,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 ))
             }
         };
-        let (args, order) = self.arguments_and_name(&label)?;
+        let (args, order) = self.arguments_and_name(&label, true)?;
         let machine = match order {
             None => format!("atomic {op}"),
             Some(order) => {
@@ -3537,18 +3915,45 @@ pub fn parse_place(
     it: &mut ContextIterator<'_>,
 ) -> Result<Expr, String> {
     let mut parser = Parser::new(syms, it);
+    parser.place = true;
     let head = parser.prefix(token)?;
     parser.postfix(head)
 }
 
+/// Every `{...}` of the text of an `asm!` has to be one of its operands.
+fn check_asm_text(text: &str, count: usize) -> Result<(), String> {
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '}']) {
+        let from = &rest[at..];
+        if from.starts_with("{{") || from.starts_with("}}") {
+            rest = &from[2..];
+            continue;
+        }
+        let end = from.find('}').filter(|_| from.starts_with('{'));
+        let Some(end) = end else {
+            return Err("a `{` or `}` of the text of an `asm!` is written twice: `{{`".into());
+        };
+        let name = from[1..end].split(':').next().unwrap_or_default();
+        match name.parse::<usize>() {
+            Ok(k) if k < count => {}
+            Ok(k) => return Err(format!("`{{{k}}}` in the text of an `asm!` that has {count} operands: the first one is `{{0}}`, and `clobber` isn't one")),
+            Err(_) => return Err(format!("`{{{name}}}` isn't an operand of the `asm!`: they are `{{0}}`, `{{1}}`... (a brace of the text is written twice)")),
+        }
+        rest = &from[end + 1..];
+    }
+    Ok(())
+}
+
 /// Calls run again when a place is read AND written (`p[f()] += 1`), so they're refused there.
-fn has_side_effects(e: &Expr) -> bool {
+pub fn has_side_effects(e: &Expr) -> bool {
     match e {
-        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) | Expr::If(..) => true,
+        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) | Expr::Asm(..) | Expr::If(..) => true,
         Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => {
             has_side_effects(x)
         }
         Expr::Binary(_, l, r, _) => has_side_effects(l) || has_side_effects(r),
+        Expr::Bits(b, _) => has_side_effects(&b.place),
+        Expr::Live(ptr, ..) => has_side_effects(ptr),
         Expr::Pack(items, _) => items.iter().any(has_side_effects),
         _ => false,
     }
@@ -3843,4 +4248,28 @@ pub fn extension_call(owner: &str, name: &str, args: Vec<Expr>, syms: &Symbols) 
     let full = abi::extension_symbol(&builtin(syms, owner).ok()?, name);
     let ret = symbol_ty(&full, syms.lookup(&full)?).ok()?;
     Some(Expr::Call(full, args, ret))
+}
+
+/// `reg[...];`, or the name of one, when it has fields and is the whole value. The caller goes back if it isn't.
+pub fn register_alone(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Option<Expr> {
+    let start = it.position();
+    let mut only = true;
+    while let Some(next) = it.next() {
+        match next {
+            Common(t) if t.kind == Semi => break,
+            Common(t) if matches!(t.kind, Identifier(_) | Dot | Keyword(Reg)) => {}
+            Block(Bracket, _) => {}
+            _ => only = false,
+        }
+    }
+    it.def(start);
+    if !only {
+        return None;
+    }
+    let value = Parser::new(syms, it).expr(0).ok()?;
+    let fits = matches!(&value, Expr::Reg(_, ty) if ty.layout_def().is_some()) || matches!(&value, Expr::Live(..));
+    match it.next() {
+        Some(Common(t)) if fits && t.kind == Semi => Some(value),
+        _ => None,
+    }
 }

@@ -1,0 +1,91 @@
+-- `enum` and registers with fields (`reg[8] { ... }`), in a page of memory of Linux x86_64
+const io := @import("stdio");
+
+using Parity = enum { none, even = 2, odd };
+
+using Size = enum { five, six, seven, eight };
+using Control = reg[8] {
+    0:     clock_edge,
+    1..=2: size Size = .eight,
+    3:     stop { one, two },
+    4..=5: parity Parity,
+    6..=7: mode { async, sync, spi = 3 },
+};
+
+using Status = reg[8] {
+    0: multi,
+    1: double_speed,
+    5: ro  can_send,
+    6: w1c sent,
+    7: ro  received,
+};
+
+const UCSR0A := reg[mem, 0x10000000, Status];
+const UCSR0C := reg[mem, 0x10000001, Control];
+const RAW0 := reg[mem, 0x10000000, 8];
+const RAW1 := reg[mem, 0x10000001, 8];
+
+void show = fn() { io.printf("% %\n", RAW0 as uint8, RAW1 as uint8); }
+int minus = fn(Parity p) { switch p { case .none: 0 case .even: 1 default: -1 } }
+Parity other = fn(Parity p) { switch p { case .none: .odd case .odd, .even: Parity.none default: .even } }
+Parity plain = fn() { return .even; }
+
+@_start
+int main = fn() {
+    _ = syscall! 0x9(0x10000000, 4096, 3, 0x32, -1, 0);
+    UCSR0C = { size: .eight, parity: .even };
+    show();
+    UCSR0C = { .., parity: .odd, stop: .two };
+    show();
+    UCSR0C.parity = .none;
+    show();
+    UCSR0C = {};
+    show();
+    RAW0 = -1;
+    UCSR0A.double_speed = false;
+    show();
+    UCSR0A = { .., multi: false };
+    show();
+    RAW0 = -1;
+    UCSR0A.sent = true;
+    show();
+    if UCSR0C.parity == .none && UCSR0A.can_send { io.println("ready"); }
+    if UCSR0A.double_speed != true || UCSR0C.size != .eight { io.println("wrong"); }
+    let p := UCSR0C.parity;
+    p = other(p);
+    UCSR0C.parity = p;
+    show();
+    io.printf("% %\n", UCSR0C.parity as int, UCSR0C.size);
+    let level := 2 as uint8;
+    UCSR0C.size = level as Size;
+    show();
+    let now := UCSR0C.*;
+    UCSR0C = {};
+    io.printf("% %\n", now.parity == .odd, UCSR0C.parity == .none);
+    now.parity = .even;
+    now = { .., size: .five };
+    io.printf("%\n", now as uint8);
+    UCSR0C = now;
+    show();
+    let port := UCSR0C;
+    port.stop = .two;
+    show();
+    UCSR0A.double_speed = !UCSR0A.double_speed;
+    show();
+    Control made = Control { mode: .spi };
+    io.printf("% %\n", made as uint8, plain() == .even);
+    let q := &made;
+    q.*.mode = .sync;
+    q.* = { .., clock_edge: true };
+    io.printf("%\n", made as uint8);
+    switch UCSR0C.stop { case .one: io.println("one"); case .two: io.println("two"); }
+    io.printf("% % %\n", minus(.even), minus(.odd), Parity.odd);
+    using Wide = enum[16] { first = 7, last };
+    let w := Wide.last;
+    io.printf("% %\n", @sizeof(Wide), w);
+    let n := 0;
+    port = {};
+    for int i = 0; i < 4; i++ { UCSR0C.size = i as uint8 as Size; if UCSR0C.size == .seven { n += 1; } UCSR0A.multi = i > 2; }
+    io.printf("% % %\n", n, UCSR0C.size, UCSR0A.multi);
+    return 0;
+}

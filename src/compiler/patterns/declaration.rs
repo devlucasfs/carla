@@ -1,10 +1,11 @@
+use crate::utils::uuid;
 use crate::compiler::{
     abi,
     iterator::ContextIterator,
     nesting::Context::{Block, Common},
     node::Node::{self, InternalType},
     patterns::{
-        concept_fn, lambda,
+        concept_fn, expressions::{self, Compiled, Expr}, lambda,
         types::{self, CarlaType},
     },
     probe::{self, What},
@@ -274,6 +275,31 @@ pub fn work(
                         nodes,
                     ));
                 }
+            }
+
+            // another name of a register with fields: `let port := reg[mem, 0x25, Port];`
+            if tk.kind != Semi && syms.is_local() {
+                let start = iterator.position();
+                if let Some(value) = expressions::register_alone(syms, iterator) {
+                    if ty.as_ref().is_none_or(|t| t.to_string() == value.ty().to_string()) {
+                        let real = release_variable(syms, name)?;
+                        probe::declare(What::Variable, identifier, Some(&value.ty()), syms);
+                        let Expr::Live(ptr, access, ty) = value else {
+                            syms.push_constant(&[], &real, value, false)?;
+                            return Ok(Node::Nop);
+                        };
+                        // the address is the one of now, even if what makes it changes later
+                        let (at, hidden) = (ptr.ty(), format!("{real}__at{}", uuid::gen_hex(32)));
+                        let here = Box::new(Expr::Var(hidden.clone(), at.clone()));
+                        syms.push(&hidden, Symbol::Variable(Some(Box::new(at.clone())), true, false));
+                        syms.push_constant(&[], &real, Expr::Live(here, access, ty), false)?;
+                        return Ok(Node::BlockDecl(
+                            Variable { _type: Some(Box::new(at)), identifier: hidden, hopeless: false },
+                            vec![Node::Expression(Compiled::from_expr(*ptr), true)],
+                        ));
+                    }
+                }
+                iterator.def(start);
             }
 
             let is_fn = tk.kind == Sign

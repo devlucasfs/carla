@@ -56,7 +56,7 @@ pub enum Access {
 }
 
 impl Access {
-    fn parse(s: &str) -> Option<Access> {
+    pub fn parse(s: &str) -> Option<Access> {
         match s {
             "rw" => Some(Access::Rw),
             "ro" => Some(Access::Ro),
@@ -152,7 +152,7 @@ fn to_u32(n: i128, what: &str) -> Result<u32, String> {
 }
 
 /// A number in any base: `32`, `0x20`, `0o40` or `0b100000`.
-fn number(kind: &TokenKind) -> Option<i128> {
+pub fn number(kind: &TokenKind) -> Option<i128> {
     match kind {
         Integer(n) | Hexa(n) | Octal(n) | BinaryLiteral(n, _) => Some(*n),
         _ => None,

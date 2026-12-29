@@ -6,7 +6,7 @@
 //! is broken they are the ones of the last time that it could be read.
 
 pub mod check;
-mod docs;
+pub mod docs;
 mod format;
 mod index;
 pub mod server;

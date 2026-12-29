@@ -4,14 +4,15 @@ use crate::{
         iterator::ContextIterator,
         nesting::{self, Context},
         node::Node,
-        patterns::namespace,
+        patterns::{bits::{self, BlockDef, EnumDef, Layout}, namespace},
         scanner::{
             BitOp::OR,
+            Keywords,
             MathOp::Star,
             PBB::{Brace, Bracket},
             Scanner, Token,
             TokenKind::{
-                self, BitOperator, Comma, Dot, Identifier, MathOperator, Note as NoteTok, Semi,
+                self, BitOperator, Comma, Dot, Identifier, Keyword, MathOperator, Note as NoteTok, Semi,
                 Wild,
             },
         },
@@ -24,6 +25,8 @@ use crate::{
     morgana::MorganaType::{self, Tuple},
     utils::compiler_outputs::CompilerOutputs,
 };
+
+use std::rc::Rc;
 
 pub const ANY_DIM: i128 = -1;
 
@@ -360,6 +363,38 @@ impl CarlaType {
         })
     }
 
+    /// Itself or what its aliases are, when it's a plain value.
+    fn plain_symbol(&self) -> Option<&Symbol> {
+        if self.levels > 0 || !self.dim.is_empty() || !self.tuple.is_empty() {
+            return None;
+        }
+        match &self.base.as_ref()?.symbol {
+            TypeAlias(inner) => inner.plain_symbol(),
+            other => Some(other),
+        }
+    }
+
+    pub fn enum_def(&self) -> Option<Rc<EnumDef>> {
+        match self.plain_symbol()? {
+            Symbol::Enum(def) => Some(def.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn layout_def(&self) -> Option<Rc<Layout>> {
+        match self.plain_symbol()? {
+            Symbol::Layout(def) => Some(def.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn block_def(&self) -> Option<Rc<BlockDef>> {
+        match self.plain_symbol()? {
+            Symbol::Block(def) => Some(def.clone()),
+            _ => None,
+        }
+    }
+
     pub fn untyped_ptr() -> Self {
         Self {
             levels: 1,
@@ -446,6 +481,10 @@ impl CarlaType {
             match &base.symbol {
                 BType(btype) => return btype.clone(),
                 TypeAlias(alias) => return alias.to_morgana(),
+                Symbol::Enum(def) => return MorganaType::UInteger(def.bits as _),
+                Symbol::Layout(def) => return MorganaType::UInteger(def.bits as _),
+                // `.name`, that still has no type
+                Symbol::Const(..) | Symbol::Block(_) => return MorganaType::Void,
                 Symbol::Opaque => return MorganaType::Ptr,
                 _ => unreachable!(),
             }
@@ -488,6 +527,19 @@ pub fn work(
 ) -> Result<Node, String> {
     if token.kind == BitOperator(OR) {
         return parse_tuple(syms, iterator);
+    }
+
+    if token.kind == Keyword(Keywords::Reg) {
+        return match iterator.peek() {
+            Some(Context::Block(Brace, _)) => bits::block_type(syms, iterator),
+            _ => bits::layout_type(syms, iterator),
+        }
+        .map(Node::InternalType);
+    }
+    if matches!(&token.kind, Identifier(id) if id == "enum") {
+        if let Some(ty) = bits::enum_after(iterator) {
+            return ty.map(Node::InternalType);
+        }
     }
 
     // `.[T; N]`: the leading `.` is the token we were given
