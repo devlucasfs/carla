@@ -45,6 +45,8 @@ command_fn!(pkg(args) {
         {dot} If no provider is given, {github} is used.
         {dot} A repository with a {binaries} folder isn't compiled: the file of your target,
           {pattern}, goes to the libs path.
+        {dot} So do {parts}, the libraries that it opens later, and
+          {web}, that is the one of the web.
         {dot} Its {header} becomes {named} in the libs path.
     ",
             title = "carla pkg".cyan().bold(),
@@ -72,6 +74,8 @@ command_fn!(pkg(args) {
             github = "github".bold(),
             binaries = "lib-binaries".bold(),
             pattern = "lib<repository>-<target>.<so|dll|dylib>".bold(),
+            parts = "lib<repository>-<part>-<target>".bold(),
+            web = "<repository>-web.js".bold(),
             header = "include.h.crl".bold(),
             named = "<repository>.h.crl".bold(),
         );

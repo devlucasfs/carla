@@ -159,6 +159,29 @@ int main = fn() {
 
 `self` is a pointer: `->0` is the address of the first member, and `.*` is what is there.
 
+With an `id` note, the members can have names. `@destruct(self)` declares them, and each one is the member itself:
+
+```carla
+using Point = |int `id:"x"`, int `id:"y"`|;
+
+extend Point {
+    void move = fn(self, int dx) { @destruct(self); x += dx; }
+}
+
+@_start
+int main = fn() {
+    let p := Point { 3, 4 };
+    p.move(10);
+    @destruct(p);                       -- of a value, and not of a pointer, they are copies
+    io.printf("% %\n", x, y);
+    0
+}
+```
+
+```text
+13 4
+```
+
 ### Errors
 
 There are no exceptions. A function that can fail returns more than one value, and you look at them.
@@ -522,7 +545,7 @@ Carla is made of small projects, and each one does one thing.
 | [**Samar**](https://github.com/devlucasfs/samar) | The build language of the `Sake` file |
 | [**carla-zed**](https://github.com/devlucasfs/carla-zed) | The extension for the Zed editor. Others can use `carla lsp` |
 
-It compiles to Linux, Windows, macOS and Android, on x86_64 and ARM64, and to AVR and the ESP32. With the optional LLVM backend, also to RISC-V and STM32.
+It compiles to Linux, Windows, macOS and Android, on x86_64 and ARM64, and to AVR and the ESP32. With the optional LLVM backend, also to RISC-V and STM32. `carla build -t wasm64-web` makes a page for the browser, with a WebAssembly backend that needs nothing else.
 
 `carla help` shows every command, and [`benchmarks`](./benchmarks) compares Carla with Go, Rust and Zig in 27 programs.
 

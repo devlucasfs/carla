@@ -4,12 +4,17 @@
 `name.crl` has what it prints in `name.out`; `name.py` has a `main()` that returns both. With a `name.exit`, that is how the
 program ends (0 without one), and what it writes in the standard error counts too. They are built
 with the compiler of $CARLA (or `carla`) and the libraries of $HOME/.carla/libs, a few at a time.
+
+`TARGET=wasm64-web run.py` does it with the web, in Node, without the ones of a processor or of threads.
 """
 import importlib, os, pathlib, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT = HERE.parent.parent / "default"
+TARGET = os.environ.get("TARGET")
+NOT_IN_THE_WEB = {"inline_asm", "parallel", "parallel_linalg", "peripherals", "register_methods", "registers", "threads", "bus", "embedded",
+                  "nashj", "concepts", "ternary"}       # a shell, and integers of more than 64 bits
 
 
 def load(name):
@@ -26,11 +31,11 @@ def run(name):
         (root / "src/main.crl").write_text(code)
         shutil.copy(DEFAULT / "constexpr.lua", root / "core")
         for f in ("Sake", "target.eva"): shutil.copy(DEFAULT / f, root)
-        build = subprocess.run([os.environ.get("CARLA", "carla"), "build"], cwd=root, capture_output=True, text=True, timeout=60)
-        binary = next(root.glob("target/*/native-bin/bin"), None)
+        build = subprocess.run([os.environ.get("CARLA", "carla"), "build", *(["-t", TARGET] if TARGET else [])], cwd=root, capture_output=True, text=True, timeout=60)
+        binary = next(root.glob("target/*/native-bin/program.wasm" if TARGET else "target/*/native-bin/bin"), None)
         if binary is None:
             return name, "didn't build\n" + (build.stdout + build.stderr)[-1500:]
-        out = subprocess.run([binary], cwd=root, capture_output=True, timeout=30, input=b"")
+        out = subprocess.run(["node", binary.with_name("carla.js"), binary] if TARGET else [binary], cwd=root, capture_output=True, timeout=30, input=b"")
     end = HERE / f"{name}.exit"
     ended = int(end.read_text()) if end.exists() else 0
     got = (out.stdout + (out.stderr if ended else b"")).decode(errors="replace")
@@ -43,7 +48,7 @@ def run(name):
 
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
-    names = sys.argv[1:] or sorted({f.stem for f in HERE.iterdir() if f.suffix in (".crl", ".py") and f.stem != "run"})
+    names = sys.argv[1:] or sorted({f.stem for f in HERE.iterdir() if f.suffix in (".crl", ".py") and f.stem != "run"} - (NOT_IN_THE_WEB if TARGET else set()))
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(run, names))
     for name, error in results: print(f"{'ok  ' if error is None else 'FAIL'} {name}" + (f": {error}" if error else ""))

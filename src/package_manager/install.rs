@@ -65,12 +65,36 @@ fn binaries_for(folder: &Path, package: &str, arch: &str, os: &str) -> Vec<(Path
     found
 }
 
+/// The other libraries that this one opens when it needs them: `lib<package>-<part>-<arch>-<os>.so`, as
+/// `libfoo-video-x86_64-linux.so`, that is installed as `libfoo-video.so`. Only the ones of this machine.
+fn parts_for(folder: &Path, package: &str, arch: &str, os: &str) -> Vec<(PathBuf, String)> {
+    let extension = shared_extension(os);
+    let (start, end) = (format!("lib{package}-"), format!("-{arch}-{os}.{extension}"));
+    let mut found: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let part = name.strip_prefix(&start)?.strip_suffix(&end)?;
+            (!part.is_empty()).then(|| (entry.path(), library_name(&format!("{package}-{part}"), extension)))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// For `carla build -t wasm64-web` a library is a file of JavaScript: `<package>-web.js`, that is installed as `<package>.js`.
+fn web_for(folder: &Path, package: &str) -> Option<(PathBuf, String)> {
+    let path = folder.join(format!("{package}-web.js"));
+    path.is_file().then(|| (path, format!("{package}.js")))
+}
+
 /// Without compiling anything. Gives how many files were copied.
 fn install_binaries(source: &Path, destination: &Path, package: &str) -> Result<usize, String> {
     let (arch, os) = sys::get(&Build::Auto);
     let found = binaries_for(source, package, &arch, &os);
+    let mut others = parts_for(source, package, &arch, &os);
+    others.extend(web_for(source, package));
 
-    if found.is_empty() {
+    if found.is_empty() && others.is_empty() {
         let mut names: Vec<_> = fs::read_dir(source).into_iter().flatten().flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
@@ -90,7 +114,10 @@ fn install_binaries(source: &Path, destination: &Path, package: &str) -> Result<
         place(path, destination, &library_name(package, extension))
             .map_err(|e| format!("Failed to copy {}: {e}", path.display()))?;
     }
-    Ok(found.len())
+    for (path, name) in &others {
+        place(path, destination, name).map_err(|e| format!("Failed to copy {}: {e}", path.display()))?;
+    }
+    Ok(found.len() + others.len())
 }
 
 /// `include.h.crl` becomes `<package>.h.crl`. False when the package has none.
@@ -275,6 +302,21 @@ mod tests {
         assert_eq!(names("aarch64", "android"), ["libfoo-aarch64-android.so"]);
         assert_eq!(names("aarch64", "linux"), ["libfoo-aarch64-linux.so"]);
         assert!(names("riscv64", "linux").is_empty());
+        fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn the_parts_and_the_web() {
+        let source = folder("parts", &[
+            "libfoo-x86_64-linux.so", "libfoo-video-x86_64-linux.so", "libfoo-video-aarch64-linux.so", "libfoo-video-x86_64-windows.dll",
+            "libfoobar-x-x86_64-linux.so", "foo-web.js",
+        ]);
+        let names = |list: Vec<(PathBuf, String)>| list.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+        assert_eq!(names(parts_for(&source, "foo", "x86_64", "linux")), ["libfoo-video.so"]);
+        assert_eq!(names(parts_for(&source, "foo", "x86_64", "windows")), ["libfoo-video.dll"]);
+        assert!(parts_for(&source, "foo", "riscv64", "linux").is_empty());
+        assert_eq!(web_for(&source, "foo").unwrap().1, "foo.js");
+        assert!(web_for(&source, "bar").is_none());
         fs::remove_dir_all(source).unwrap();
     }
 
