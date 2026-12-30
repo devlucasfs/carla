@@ -2912,7 +2912,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             None => return Err("Expected a value after `&` (pointer operator)".into()),
             Some(Block(Paren, inner)) => self.group(inner)?,
             Some(Common(tk)) => match &tk.kind {
-                Identifier(id) if id != "sizeof" && self.extension_owner_of(id).is_none() && self.syms.constant(id).is_none() => {
+                Identifier(id) if id != "sizeof" && self.syms.member(id).is_none() && self.extension_owner_of(id).is_none() && self.syms.constant(id).is_none() => {
                     let (name, label) = self.resolve_name(id)?;
                                 if !matches!(self.it.peek(), Some(Block(Paren, _))) {
                         match self.syms.lookup(&name) {
@@ -3081,19 +3081,20 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(raw) = self.next_identifier() else {
             return Err(err.into());
         };
-        let (name, id) = self.resolve_name(raw)?;
-        let id = id.as_str();
-        let Some(sym) = self.syms.lookup(&name) else {
-            return Err(format!("unknown symbol: '{id}'"));
-        };
-
-        let callee = match sym {
-            Variable(Some(t), _, false) => Expr::Var(name.clone(), (**t).clone()),
-            Variable(None, _, false) => {
-                return Err(format!("variable '{id}' doesn't have a type yet"))
+        let (callee, id) = match self.syms.member(raw).cloned() {
+            Some(member) => (field_value(Expr::Var(member.pointer, member.ty), member.index, self.syms)?, raw.to_string()),
+            None => {
+                let (name, id) = self.resolve_name(raw)?;
+                let callee = match self.syms.lookup(&name) {
+                    None => return Err(format!("unknown symbol: '{id}'")),
+                    Some(Variable(Some(t), _, false)) => Expr::Var(name.clone(), (**t).clone()),
+                    Some(Variable(None, _, false)) => return Err(format!("variable '{id}' doesn't have a type yet")),
+                    Some(_) => return Err(err.into()),
+                };
+                (callee, id)
             }
-            _ => return Err(err.into()),
         };
+        let id = id.as_str();
 
         if !is_fn_ref(&callee.ty()) {
             return Err(format!(
@@ -3144,6 +3145,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
 
+        if let Some(place) = self.member(id) {
+            return place;
+        }
+
         if self.syms.type_var(id).is_some() {
             let owner = types::parse_path(token, self.syms, self.it)?;
             return self.type_call(owner);
@@ -3159,6 +3164,15 @@ impl<'a, 'c> Parser<'a, 'c> {
 
         let (name, label) = self.resolve_name(id)?;
         self.named_value(token, &name, &label)
+    }
+
+    /// A name of `@destruct(pointer)`: the member itself. With a `(` after it, it's the function with that name.
+    fn member(&mut self, id: &str) -> Option<Result<Expr, String>> {
+        let member = self.syms.member(id)?.clone();
+        if matches!(self.it.peek(), Some(Block(Paren, _))) {
+            return None;
+        }
+        Some(field_value(Expr::Var(member.pointer, member.ty), member.index, self.syms))
     }
 
     /// `"text" end "text"`: a text next to a constant that is also one. (Norn joins the literals.)

@@ -1,4 +1,6 @@
-use super::{members, Args};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{members, pointee, Args};
 use crate::compiler::{
     node::Node,
     patterns::{
@@ -6,7 +8,7 @@ use crate::compiler::{
         conditional::Conditional,
         expressions::{self, Compiled},
     },
-    symbols::Symbols,
+    symbols::{Member, Symbols, REDECLARED},
 };
 
 /// `@destruct(value);` / `@destruct(value, "key");`
@@ -18,6 +20,13 @@ use crate::compiler::{
 /// using Person = |string `id:"name"`, byte `id:"age"`|;
 /// @destruct(p);          -- if var name, age := p; false {}
 /// ```
+///
+/// With a pointer to a tuple nothing is copied: each name is the member itself, `p -> i .*`. Writing to it
+/// changes the tuple, and `&name` is the address of the member. The pointer is read only once, here.
+///
+/// ```carla
+/// void birthday = fn(self) { @destruct(self); age += 1; }
+/// ```
 pub fn run(args: &Args, syms: &mut Symbols) -> Result<Node, String> {
     if !(1..=2).contains(&args.len()) {
         args.expect(1, "@destruct(value) or @destruct(value, \"key\")")?;
@@ -25,7 +34,9 @@ pub fn run(args: &Args, syms: &mut Symbols) -> Result<Node, String> {
 
     let key = if args.len() == 2 { args.str(1)? } else { "id".to_string() };
     let value = args.compiled(0, syms)?;
-    let ty = value.expr().ty();
+    let given = value.expr().ty();
+    let places = given.levels == 1 && given.tuple_items().is_none();
+    let ty = if places { pointee(&given)? } else { given.clone() };
 
     let count = members(&ty)?.len();
     let notes = ty.tuple_notes().unwrap_or(&[]);
@@ -60,8 +71,21 @@ pub fn run(args: &Args, syms: &mut Symbols) -> Result<Node, String> {
         }
     }
 
+    if places {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let pointer = format!("members{REDECLARED}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        for (index, name) in names.iter().enumerate().filter_map(|(i, n)| Some((i, n.as_ref()?))) {
+            syms.name_member(name, Member { pointer: pointer.clone(), ty: given.clone(), index })?;
+        }
+        return nothing(binding::build(syms, false, vec![Some(pointer)], value)?, syms);
+    }
+
     // `var` (not `let`): the names live in the enclosing scope, like `if var ...; false {}`
-    let init = binding::build(syms, false, names, value)?;
+    nothing(binding::build(syms, false, names, value)?, syms)
+}
+
+/// `if var ...; false {}`
+fn nothing(init: binding::Binding, syms: &mut Symbols) -> Result<Node, String> {
     let cond = Compiled::from_expr(expressions::bool_value(false, syms)?);
 
     Ok(Node::Conditional(Conditional {

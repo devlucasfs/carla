@@ -46,6 +46,9 @@ fn release(syms: &mut Symbols, name: &str) -> Result<(), String> {
 
 /// The name in the generated code of a new variable `name`.
 fn release_variable(syms: &mut Symbols, name: &str) -> Result<String, String> {
+    if syms.has_member_here(name) {
+        return Err(format!("{name} is already known: a `@destruct` gave this name to a member"));
+    }
     release(syms, name)?;
     let real = variable_name(name);
     if real != name {

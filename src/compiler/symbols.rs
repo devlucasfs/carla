@@ -38,6 +38,16 @@ struct Scope {
     /// The variables that took the name of another one, and what they are called in the generated code.
     /// The first one is still there, with its type: a `defer` or a pointer can use it.
     redeclared: HashMap<String, String>,
+    /// The names that `@destruct(pointer)` gave to the members of a tuple: each one is a place, not a variable.
+    members: HashMap<String, Member>,
+}
+
+/// `name` is `pointer -> index .*`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub pointer: String,
+    pub ty: CarlaType,
+    pub index: usize,
 }
 
 /// What a variable `name` is called in the generated code. Morgana reads a line that starts with one of
@@ -653,6 +663,33 @@ impl Symbols {
             scope.redeclared.insert(id.to_string(), real.clone());
         }
         (real, old)
+    }
+
+    /// A name for a member, in the scope where we are. An inner variable can still hide it.
+    pub fn name_member(&mut self, name: &str, member: Member) -> Result<(), String> {
+        let taken = [name, &variable_name(name)].into_iter().any(|n| self.is_local_name(n));
+        if taken || self.has_member_here(name) {
+            return Err(format!("{name} is already known"));
+        }
+        if let Some(scope) = self.stack.last_mut() {
+            scope.members.insert(name.to_string(), member);
+        }
+        Ok(())
+    }
+
+    pub fn has_member_here(&self, name: &str) -> bool {
+        self.stack.last().is_some_and(|scope| scope.members.contains_key(name))
+    }
+
+    /// What `name` is a name of, when no variable of an inner scope has it.
+    pub fn member(&self, name: &str) -> Option<&Member> {
+        let depth = self.stack.iter().rposition(|scope| scope.members.contains_key(name))?;
+        let again = self.stack.iter().rposition(|scope| scope.redeclared.contains_key(name));
+        let variable = self.depth_of(name).max(self.depth_of(&variable_name(name))).max(again);
+        if variable.is_some_and(|other| other > depth) {
+            return None;
+        }
+        self.stack[depth].members.get(name)
     }
 
     pub fn resolve(&self, id: &str) -> Option<String> {

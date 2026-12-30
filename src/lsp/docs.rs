@@ -10,7 +10,7 @@ pub const KEYWORDS: &[&str] = &[
 /// Name, how it is used and what it does.
 pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("@alignof", "@alignof(T / v) -> int", "Alignment in bytes."),
-    ("@destruct", "@destruct(v);  @destruct(v, \"key\");", "Declares one variable for each member of a tuple, named after its `id` note (or another key)."),
+    ("@destruct", "@destruct(v);  @destruct(ptr);  @destruct(v, \"key\");", "Gives a name to each member of a tuple, from its `id` note (or another key). Of a value they are copies; of a pointer they are the members themselves: `@destruct(self); count += 1;`."),
     ("@elemtype", "@elemtype(T / v)", "The type inside an array or a pointer, usable where a type goes."),
     ("@field", "@field(ptr, \"key\", \"value\")  @field(ptr, i)", "The member with that note, or in that position, to read or write."),
     ("@fieldcount", "@fieldcount(T / v) -> int", "How many members a tuple has."),

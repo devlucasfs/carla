@@ -184,6 +184,10 @@ fn is_variable(syms: &Symbols, name: &str) -> bool {
 pub fn declare(syms: &mut Symbols, name: &str, ty: &CarlaType) -> Result<String, String> {
     let real = variable_name(name);
 
+    if syms.has_member_here(name) {
+        return Err(format!("{name} is already known: a `@destruct` gave this name to a member"));
+    }
+
     for full in [name, &real] {
         if let Some(known) = syms.lookup(full) {
             let outside = syms.is_local() && !syms.is_local_name(full); // see `declaration::release`

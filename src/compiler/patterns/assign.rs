@@ -205,7 +205,7 @@ pub fn parse(
     it: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
     // `x++` / `x--` on a plain variable keep their own node
-    if matches!(token.kind, Identifier(_))
+    if matches!(&token.kind, Identifier(id) if syms.member(id).is_none())
         && matches!(it.peek(), Some(Common(tk)) if matches!(tk.kind, Inc | Dec))
     {
         return incdec::parse(token, syms, it).map(Node::IncDec);

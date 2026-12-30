@@ -1,0 +1,68 @@
+-- `@destruct`: a value gives copies, and a pointer gives the members themselves
+const io := @import("stdio");
+..@import("text");
+..@import("containers");
+VEC(ints, int)
+
+using Point = |int `id:"x"`, int `id:"y"`|;
+extend Point { void move = fn(self, int by) { @destruct(self); x += by; y -= by; } int sum = fn(self) { @destruct(self); x + y } }
+
+using App = |byte `id:"small"`, int `id:"count"`, c_strz `id:"name"`, bool `id:"on"`, Point `id:"at"`, ints `id:"list"`, int* `id:"far"`, fn_ref `id:"call"`, int, uint16 `id:"store"`, int32 `id:"last" json:"end"`|;
+
+void shout = fn(int n) { io.printf("called with %\n", n); }
+void set = fn(int* to, int n) { to.* = n; }
+int twice = fn(int count) { count * 2 }
+
+extend App {
+    void count = fn(self) { io.println("the method"); }
+    void change = fn(self) {
+        @destruct(self);
+        count += 1; count *= 10; count++; count--; count = count + 2;
+        small = 7 as byte; on = !on; name = "new"; store = 65000 as uint16; last = -5 as int32;
+        at.move(3); let place := &at; place->0.* += 100;
+        list.push(count); list.push(twice(count));
+        far.* = 9; far[0] += 1;
+        set(&count, count + 1);
+        fn call(count);
+        self.*.count();
+        list.set(0 as ulong, 5);
+    }
+    void loops = fn(self) {
+        @destruct(self);
+        let total := 0;
+        for let i : 0..3 { let count := i; total += count; }            -- another one, only here
+        while count > 20 { count -= 10; if count < 25 : break; }
+        if on { let name := "inside"; io.println(name); }
+        io.printf("% % %\n", total, count, name);
+    }
+    int early = fn(self) { @destruct(self); if count > 0 : return count; -1 }
+    void by_key = fn(self) { @destruct(self, "json"); end -= 1 as int32; }
+    App* same = fn(self) { self }
+}
+int calls = fn(int* n) { n.* += 1; n.* }
+Point* pick = fn(Point* list, int* n) { let _c := calls(n); list + 1 }
+
+@_start
+int main = fn() {
+    let far := 1;
+    let app := App { 0 as byte, 1, "old", false, Point { 1, 2 }, ints.init(), &far, ::shout, 77, 0 as uint16, 0 as int32 };
+    app.change();
+    let p := &app;
+    io.printf("% % % % % % %\n", p->0.*, p->1.*, p->2.*, p->3.*, p->8.*, p->9.*, p->10.*);
+    io.printf("% % % % %\n", p->4.*.sum(), far, p->5.*.size(), p->5.*.at(0 as ulong), p->5.*.at(1 as ulong));
+    app.loops(); app.by_key();
+    io.printf("% %\n", app.early(), p->10.*);
+
+    -- the pointer is only read once
+    let two := .[Point; 2] { Point { 1, 1 }, Point { 2, 2 } }; let n := 0;
+    { let list := &two as Point*; @destruct(pick(list, &n)); x = 50; y = x + 1; x += y; }
+    let second := two[1];
+    io.printf("% % %\n", second.sum(), two[0]::sum(), n);
+
+    -- and a value is still a copy
+    let c := Point { 3, 4 };
+    @destruct(c);
+    x = 100;
+    io.printf("% % %\n", x, y, c.sum());
+    0
+}
