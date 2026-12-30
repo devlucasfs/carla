@@ -1,3 +1,4 @@
 local-packages/
 target/
 claude-guide/
+carla-env/src/wifi.crl
