@@ -1,0 +1,21 @@
+-- The analog in the ESP32, ESP32-S3 and ESP32-C3. Only in a board: the emulator of Espressif never finishes a conversion.
+..@import("hal");
+
+constexpr(runa: chip == "esp32") { const ANALOG := 34; const OTHER := 32; const NO_ANALOG := 5; }
+constexpr(runa: chip == "esp32s3") { const ANALOG := 4; const OTHER := 5; const NO_ANALOG := 40; }
+constexpr(runa: chip == "esp32c3") { const ANALOG := 3; const OTHER := 2; const NO_ANALOG := 8; }
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    @for pin in (ANALOG, OTHER) {
+        let v$pin := gpio.init($pin); v$pin.start_analog();
+        let from$pin := micros(); let r$pin := v$pin.analog(); let took$pin := micros() - from$pin;
+        out.print("analog in range "); out.print(r$pin >= 0 && r$pin <= ANALOG_MAX); out.print(" us "); out.println(took$pin);
+    }
+    let none := gpio.init(NO_ANALOG); none.start_analog();
+    out.print("a pin without analog "); out.println(none.analog());
+    out.println("done"); out.flush();
+    0
+}

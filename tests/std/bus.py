@@ -51,7 +51,7 @@ void scl = fn(int v) {
         }
     }
 }
-bool hal_twi_start = fn(int sda, int scl, int khz) { false }
+int hal_twi_start = fn(int sda, int scl, int khz) { 1 }
 void hal_twi_begin = fn() {}
 void hal_twi_end = fn() {}
 bool hal_twi_out = fn(uint8 v) { false }

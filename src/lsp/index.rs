@@ -1,6 +1,9 @@
 //! What the last checks saw, and what a name in a text means.
 
-use std::collections::HashMap;
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use serde_json::Value;
 
@@ -74,15 +77,24 @@ pub struct Index {
     pub files: Vec<String>,
     pub decls: Vec<Decl>,
     pub types: Vec<String>,
+    by_name: HashMap<String, Vec<usize>>,
+    spaces: HashSet<String>,
 }
 
 impl Index {
     pub fn read(v: &Value) -> Self {
-        Self {
-            files: strings(&v["files"]),
-            decls: v["decls"].as_array().into_iter().flatten().map(Decl::read).collect(),
-            types: strings(&v["types"]),
+        let decls: Vec<Decl> = v["decls"].as_array().into_iter().flatten().map(Decl::read).collect();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, d) in decls.iter().enumerate() {
+            by_name.entry(d.name.clone()).or_default().push(i);
         }
+        let spaces = decls.iter().filter_map(|d| d.space.last().cloned()).collect();
+        Self { files: strings(&v["files"]), decls, types: strings(&v["types"]), by_name, spaces }
+    }
+
+    /// Everything that has this name, in the order that it was declared.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &Decl> {
+        self.by_name.get(name).into_iter().flatten().map(|i| &self.decls[*i])
     }
 }
 
@@ -105,6 +117,9 @@ pub struct View<'a> {
     pub text: &'a str,
     pub toks: Vec<Tok<'a>>,
     line_starts: Vec<usize>,
+    /// Where each name is, and the locals of this file with where each one is seen: made when they are needed.
+    places: OnceCell<HashMap<&'a str, Vec<usize>>>,
+    spans: OnceCell<Vec<(usize, usize, &'a Decl)>>,
 }
 
 pub fn start(t: &Tok) -> usize {
@@ -118,7 +133,8 @@ pub fn is_name(t: &Tok) -> bool {
 impl<'a> View<'a> {
     pub fn new(index: &'a Index, path: &'a str, text: &'a str) -> Self {
         let line_starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1));
-        Self { index, path, text, toks: scan(text), line_starts: line_starts.collect() }
+        Self { index, path, text, toks: scan(text), line_starts: line_starts.collect(),
+            places: OnceCell::new(), spans: OnceCell::new() }
     }
 
     fn lex(&self, i: usize) -> &str {
@@ -139,12 +155,24 @@ impl<'a> View<'a> {
         let line = *self.line_starts.get(d.line - 1).unwrap_or(&self.text.len());
         let rest = &self.text[line..];
         let exact = line + rest.char_indices().nth(d.column - 1).map_or(rest.len(), |(i, _)| i);
-        self.toks
+        self.places_of(&d.name)
             .iter()
-            .filter(|t| t.text == d.name)
+            .map(|i| &self.toks[*i])
             .min_by_key(|t| start(t).abs_diff(exact))
             .filter(|t| start(t).abs_diff(exact) < 2000)
             .map(|t| (start(t), t.end))
+    }
+
+    /// The tokens that are this name.
+    pub fn places_of(&self, name: &str) -> &[usize] {
+        let places = self.places.get_or_init(|| {
+            let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, t) in self.toks.iter().enumerate() {
+                places.entry(t.text).or_default().push(i);
+            }
+            places
+        });
+        places.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// The end of the block where a declaration is seen.
@@ -176,17 +204,23 @@ impl<'a> View<'a> {
         self.text.len()
     }
 
+    /// The locals of this file: where the name is, where it stops being seen, and what it is.
+    pub fn spans(&self) -> &[(usize, usize, &'a Decl)] {
+        self.spans.get_or_init(|| {
+            let locals = self.index.decls.iter().filter(|d| d.local && d.file == self.path);
+            locals
+                .filter_map(|d| {
+                    let (from, _) = self.locate(d)?;
+                    Some((from, self.scope_end(from), d))
+                })
+                .collect()
+        })
+    }
+
     /// The variables and parameters that can be used at the byte `at`, the closest one first.
     pub fn locals(&self, at: usize) -> Vec<&'a Decl> {
-        let mut found: Vec<(usize, &Decl)> = self
-            .index
-            .decls
-            .iter()
-            .filter(|d| d.local && d.file == self.path)
-            .filter_map(|d| Some((self.locate(d)?, d)))
-            .filter(|((from, _), _)| *from <= at && at <= self.scope_end(*from))
-            .map(|((from, _), d)| (from, d))
-            .collect();
+        let here = self.spans().iter().filter(|(from, to, _)| *from <= at && at <= *to);
+        let mut found: Vec<(usize, &Decl)> = here.map(|(from, _, d)| (*from, *d)).collect();
         found.sort_by_key(|(from, _)| std::cmp::Reverse(*from));
         found.into_iter().map(|(_, d)| d).collect()
     }
@@ -228,18 +262,20 @@ impl<'a> View<'a> {
             "self" => return Some(Meaning::Value(format!("{}*", self.extended(at)?))),
             _ => {}
         }
-        if let Some(d) = self.locals(at).into_iter().find(|d| d.name == name) {
-            return Some(Meaning::Decls(vec![d.clone()]));
+        let seen = self.spans().iter().filter(|(from, to, d)| d.name == name && *from <= at && at <= *to);
+        // the closest one, and of two in the same place the first
+        if let Some((_, _, d)) = seen.min_by_key(|(from, _, _)| std::cmp::Reverse(*from)) {
+            return Some(Meaning::Decls(vec![(*d).clone()]));
         }
 
-        let named = self.index.decls.iter().filter(|d| d.name == name && self.sees(d));
+        let named = self.index.named(name).filter(|d| self.sees(d));
         // the ones of this file go first: another one can have a private name that is the same
         let mut all: Vec<&Decl> = named.collect();
         all.sort_by_key(|d| d.file != self.path);
         if let Some(first) = all.first() {
             return Some(Meaning::Decls(Self::overloads(first, &all)));
         }
-        if self.index.decls.iter().any(|d| d.space.last().is_some_and(|s| s == name)) {
+        if self.index.spaces.contains(name) {
             return Some(Meaning::Space(vec![name.into()]));
         }
         self.index.types.iter().any(|t| t == name).then(|| Meaning::Type(name.into()))
@@ -260,7 +296,13 @@ impl<'a> View<'a> {
 
     /// The names that can come after `base.`
     pub fn members(&self, base: &Meaning) -> Vec<&'a Decl> {
-        let decls = self.index.decls.iter();
+        self.members_in(base, self.index.decls.iter().collect())
+    }
+
+    /// The ones of these that can come after `base.`
+    fn members_in(&self, base: &Meaning, all: Vec<&'a Decl>) -> Vec<&'a Decl> {
+        let all_decls = all.clone();
+        let decls = all.iter().copied();
         match base {
             Meaning::Space(space) => {
                 let shown = |d: &&Decl| {
@@ -276,11 +318,11 @@ impl<'a> View<'a> {
                 decls.filter(|d| d.owner.as_deref() == Some(ty)).collect()
             }
             Meaning::Decls(all) => match all.first() {
-                Some(d) if d.is("Module") => self.members(&Meaning::Space(d.space.clone())),
-                Some(d) if d.is("Type") => self.members(&Meaning::Type(self.type_name(d))),
+                Some(d) if d.is("Module") => self.members_in(&Meaning::Space(d.space.clone()), all_decls),
+                Some(d) if d.is("Type") => self.members_in(&Meaning::Type(self.type_name(d)), all_decls),
                 Some(d) if d.is("Function") => vec![],
                 Some(d) => match &d.ty {
-                    Some(ty) => self.members(&Meaning::Value(ty.clone())),
+                    Some(ty) => self.members_in(&Meaning::Value(ty.clone()), all_decls),
                     None => vec![],
                 },
                 None => vec![],
@@ -300,9 +342,13 @@ impl<'a> View<'a> {
     /// What the name in the token `i` is.
     pub fn meaning(&self, i: usize) -> Option<Meaning> {
         let t = self.toks.get(i).filter(|t| is_name(t))?;
+        // these three are also values
+        if self.is_keyword(i) && !matches!(t.text, "self" | "true" | "false") {
+            return None;
+        }
 
         // the name of a declaration is itself
-        let near = self.index.decls.iter().filter(|d| d.name == t.text && d.file == self.path);
+        let near = self.index.named(t.text).filter(|d| d.file == self.path);
         let mut own = near.filter(|d| !d.local && self.locate(d) == Some((start(t), t.end)));
         if let Some(d) = own.next() {
             return Some(Meaning::Decls(vec![d.clone()]));
@@ -311,7 +357,7 @@ impl<'a> View<'a> {
         if let Some(before) = self.before_member(i) {
             let base = self.value_ending(before)?;
             let all: Vec<&Decl> =
-                self.members(&base).into_iter().filter(|d| d.name == t.text).collect();
+                self.members_in(&base, self.index.named(t.text).collect());
             if let Some(first) = all.first() {
                 return Some(Meaning::Decls(Self::overloads(first, &all)));
             }
@@ -322,6 +368,57 @@ impl<'a> View<'a> {
             return known.then_some(Meaning::Space(space));
         }
         self.name(t.text, start(t))
+    }
+
+    /// Is the token `i` a keyword there? `where`, `our`, `dyn`, `sizeof` and `enum` are common names in
+    /// any other place, as they are for the compiler.
+    pub fn is_keyword(&self, i: usize) -> bool {
+        let next = self.lex(i + 1);
+        match self.lex(i) {
+            "where" => self.takes_where(i),
+            // `our const X`, `our ..@import("lib")`, `our @define`
+            "our" => next == "const" || next == ".." || next.starts_with('@'),
+            "dyn" => i >= 2 && self.lex(i - 1) == "]" && self.lex(i - 2) == "[",
+            "sizeof" => next == "(" && self.before_member(i).is_none(),
+            "enum" => matches!(next, "{" | "[") && self.before_member(i).is_none(),
+            word => RESERVED.contains(&word) || WITH_MARK.contains(&word) && next == "!",
+        }
+    }
+
+    /// Can the token `i` be the `where` of a `concept` or of a `case`?
+    pub fn takes_where(&self, i: usize) -> bool {
+        // `concept Name = T where`, `concept Name = T :: x where`
+        let concept = |name: usize| i >= name + 3 && self.lex(i - name) == "=" && self.lex(i - name - 2) == "concept";
+        if concept(2) || concept(5) && self.lex(i - 2) == ":" && self.lex(i - 3) == ":" {
+            return true;
+        }
+        // a pattern has to be complete before it: `case 1, where:` and `case let where:` are names
+        let ended = |l: usize| {
+            let t = &self.toks[l];
+            t.kind != Kind::Other || matches!(t.text, ")" | "]") || t.text == "*" && l > 0 && self.lex(l - 1) == "."
+        };
+        let Some(last) = i.checked_sub(1).filter(|l| ended(*l)) else { return false };
+        if matches!(self.lex(last), "case" | "let" | "as") {
+            return false;
+        }
+        let mut k = last;
+        loop {
+            match self.lex(k) {
+                "case" => return true,
+                "where" if k != last || !matches!(k.checked_sub(1).map(|b| self.lex(b)), Some("case" | "let" | ",")) => return false,
+                ")" | "]" => match self.opening(k) {
+                    Some(open) => k = open,
+                    None => return false,
+                },
+                "{" | "}" | ";" | "(" | "[" => return false,
+                // `::` is part of a name, and `:` is the end of the pattern
+                ":" if self.lex(k - (k > 0) as usize) == ":" => k -= 1,
+                ":" => return false,
+                _ => {}
+            }
+            let Some(before) = k.checked_sub(1) else { return false };
+            k = before;
+        }
     }
 
     fn as_space(&self, m: Meaning) -> Option<Meaning> {
@@ -477,6 +574,17 @@ impl<'a> View<'a> {
         None
     }
 }
+
+/// The words that no name can have, as in the scanner of the compiler.
+pub const RESERVED: &[&str] = &[
+    "as", "break", "case", "concept", "const", "constexpr", "continue", "default", "defer", "else", "export", "extend",
+    "extern", "false", "fn", "for", "if", "let", "mut", "namespace", "nil", "ns_using", "reg", "reg_ok", "repeat",
+    "return", "self", "switch", "true", "unfold", "using", "var", "while",
+];
+/// The ones that are a keyword with a `!` after them.
+const WITH_MARK: &[&str] = &[
+    "asm", "atomic", "nopanic", "panic", "set_symbol", "syscall", "thread", "unsafe", "volatile",
+];
 
 /// `|int, bool| a, int b` -> `|int, bool| a` and `int b`
 pub fn split_params(params: &str) -> Vec<&str> {

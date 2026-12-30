@@ -1,0 +1,27 @@
+-- The Wi-Fi of the ESP32, ESP32-S3 and ESP32-C3. Only in a board: the emulator of Espressif has no radio.
+-- In the Uno and in the STM32F103 it doesn't compile, and the error says that they have none.
+..@import("hal");
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    let net := wifi.init();
+    out.print("radio "); out.print(net.ok()); out.print(" "); out.println(net.state()::text());
+    let n := net.scan();
+    out.print("networks "); out.println(n);
+    for int i = 0; i < n; i++ {
+        if var one, there := net.network(i); there {
+            out.print(one.name()); out.print(" "); out.print(one.signal()); out.print(" dBm, channel "); out.print(one.channel());
+            out.print(", open "); out.println(one.is_open());
+        }
+    }
+    out.print("joined "); out.println(net.join("a network that is not there", "the password", 8000 as uint32));
+    out.print("why "); out.println(net.state()::text());
+    net.leave();
+    out.print("a short password "); out.println(net.share("carla", "short", 6));
+    out.print("shared "); out.print(net.share("carla", "carla1234", 6)); out.print(" "); say_address(&out, net.address()); out.println("");
+    out.println("done"); out.flush();
+    while true { delay_ms(5000 as uint32); out.print("guests "); out.println(net.guests()); }
+    0
+}

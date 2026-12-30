@@ -20,6 +20,7 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=runa");
     println!("cargo:rustc-link-lib=dylib=eva");
     println!("cargo:rustc-link-lib=dylib=norn");
+    println!("cargo:rustc-link-lib=dylib=samar");
 
     println!("cargo:rerun-if-changed=csrc/");
 }

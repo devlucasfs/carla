@@ -858,6 +858,9 @@ impl Codegen {
                     }
 
                     self.nodes.remove(0);
+                    if func.run == LambdaRunner::Denied {
+                        continue;
+                    }
 
                     // Ensina o parser de chamadas como esta função recebe os
                     // argumentos (quantos fixos + variádico), para que

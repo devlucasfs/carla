@@ -21,10 +21,21 @@ use super::{
 };
 use crate::{commands::version::CARLA_VERSION, compiler::modules::Kind};
 
+/// The numbers of the colors are the places in these lists (`semanticTokens`).
+const COLORS: [&str; 7] = ["keyword", "type", "function", "method", "parameter", "variable", "namespace"];
+const MARKS: [&str; 3] = ["declaration", "constant", "defaultLibrary"];
+
 /// How long the text has to stay still before a check.
 const STILL: Duration = Duration::from_millis(200);
 /// A check that takes longer than this is stuck.
 const PATIENCE: Duration = Duration::from_secs(15);
+
+/// The answer of a request that can't be done, with the reason.
+const REFUSED: &str = "$refused";
+
+fn refuse(why: String) -> Option<Value> {
+    Some(json!({REFUSED: why}))
+}
 
 enum Event {
     Message(Value),
@@ -424,6 +435,11 @@ impl Server {
                     "hoverProvider": true,
                     "definitionProvider": true,
                     "referencesProvider": true,
+                    "documentHighlightProvider": true,
+                    "renameProvider": {"prepareProvider": true},
+                    "semanticTokensProvider": {
+                        "legend": {"tokenTypes": COLORS, "tokenModifiers": MARKS}, "full": true, "range": true,
+                    },
                     "documentSymbolProvider": true,
                     "inlayHintProvider": true,
                     "documentFormattingProvider": true,
@@ -441,6 +457,10 @@ impl Server {
             }),
         };
 
+        if let Some(why) = answer.as_ref().and_then(|a| a[REFUSED].as_str()) {
+            send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32803, "message": why}}));
+            return;
+        }
         let known = method.starts_with("textDocument/") || matches!(method, "initialize" | "shutdown");
         send(match answer {
             Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -467,6 +487,14 @@ impl Server {
             "textDocument/hover" => self.hover(&view, at),
             "textDocument/definition" => self.definition(&view, at),
             "textDocument/references" => self.references(&view, at),
+            "textDocument/documentHighlight" => self.highlight(&view, at),
+            "textDocument/prepareRename" => self.can_rename(&view, at),
+            "textDocument/rename" => self.rename(&view, at, params["newName"].as_str().unwrap_or_default()),
+            "textDocument/semanticTokens/full" => Some(colors(&view, 0, text.len())),
+            "textDocument/semanticTokens/range" => {
+                let of = |side: &str| offset(&text, &params["range"][side]);
+                Some(colors(&view, of("start"), of("end")))
+            }
             "textDocument/signatureHelp" => self.signature(&view, at),
             "textDocument/documentSymbol" => Some(symbols(&view)),
             "textDocument/inlayHint" => Some(hints(&view, &params["range"])),
@@ -507,32 +535,156 @@ impl Server {
         (!places.is_empty()).then(|| json!(places))
     }
 
-    fn references(&self, view: &View, at: usize) -> Option<Value> {
-        let i = view.token_at(at)?;
-        let Meaning::Decls(wanted) = view.meaning(i)? else { return None };
+    /// Where a declaration is used, by file, and the places with its name that nobody knows what they are.
+    fn uses(&self, view: &View, wanted: &[Decl], only_here: bool) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
         let same = |a: &Decl, b: &Decl| {
             a.file == b.file && a.line == b.line && a.column == b.column && a.owner == b.owner
         };
-        let name = wanted[0].name.clone();
         let library = libraries().unwrap_or_default();
-
-        let mut found = vec![];
+        let (mut found, mut unknown) = (vec![], vec![]);
         let mut files = view.index.files.clone();
         files.sort();
         for file in files {
-            if wanted[0].local && file != view.path || Path::new(&file).starts_with(&library) && file != view.path {
+            let here = file == view.path;
+            if !here && (only_here || wanted[0].local || Path::new(&file).starts_with(&library)) {
                 continue;
             }
-            let Some(text) = self.text(&file) else { continue };
+            // the text of the view can be newer than the one of the disk
+            let text = if here { Some(view.text.to_string()) } else { self.text(&file) };
+            let Some(text) = text else { continue };
             let there = View::new(view.index, &file, &text);
-            for (i, t) in there.toks.iter().enumerate().filter(|(_, t)| t.text == name) {
-                let Some(Meaning::Decls(all)) = there.meaning(i) else { continue };
-                if all.iter().any(|d| wanted.iter().any(|w| same(d, w))) {
-                    found.push(json!({"uri": uri_of(&file), "range": range(&text, start(t), t.end)}));
+            for i in there.places_of(&wanted[0].name).to_vec() {
+                let t = &there.toks[i];
+                let place = || (file.clone(), range(&text, start(t), t.end));
+                match there.meaning(i) {
+                    Some(Meaning::Decls(all)) => {
+                        if all.iter().any(|d| wanted.iter().any(|w| same(d, w))) {
+                            found.push(place());
+                        }
+                    }
+                    None if is_name(t) && !there.is_keyword(i) => {
+                        // a member can't be a variable
+                        if !wanted[0].local || there.before_member(i).is_none() {
+                            unknown.push(place());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        Some(json!(found))
+        (found, unknown)
+    }
+
+    fn references(&self, view: &View, at: usize) -> Option<Value> {
+        let Meaning::Decls(wanted) = view.meaning(view.token_at(at)?)? else { return None };
+        let (found, _) = self.uses(view, &wanted, false);
+        Some(json!(found.iter().map(|(file, range)| json!({"uri": uri_of(file), "range": range})).collect::<Vec<_>>()))
+    }
+
+    fn highlight(&self, view: &View, at: usize) -> Option<Value> {
+        let Meaning::Decls(wanted) = view.meaning(view.token_at(at)?)? else { return None };
+        let (found, _) = self.uses(view, &wanted, true);
+        Some(json!(found.iter().map(|(_, range)| json!({"range": range})).collect::<Vec<_>>()))
+    }
+
+    /// The name under the cursor, if it is of this project.
+    fn renamed(&self, view: &View, at: usize) -> Result<(usize, Vec<Decl>), String> {
+        let named = view.token_at(at).filter(|i| is_name(&view.toks[*i]) && !view.is_keyword(*i));
+        let i = named.ok_or("There is no name here.")?;
+        let name = view.toks[i].text;
+        let Some(Meaning::Decls(all)) = view.meaning(i) else {
+            return Err(format!("`{name}` can't be renamed: it isn't known where it was declared."));
+        };
+        let library = libraries().unwrap_or_default();
+        if all.iter().any(|d| Path::new(&d.file).starts_with(&library)) {
+            return Err(format!("`{name}` is of the standard library."));
+        }
+        // what a macro makes has no name in the text
+        let written = |d: &Decl| {
+            self.text(&d.file).is_some_and(|text| View::new(view.index, &d.file, &text).locate(d).is_some())
+        };
+        if !all.iter().all(written) {
+            return Err(format!("`{name}` was made by a macro."));
+        }
+        Ok((i, all))
+    }
+
+    fn can_rename(&self, view: &View, at: usize) -> Option<Value> {
+        match self.renamed(view, at) {
+            Ok((i, _)) => {
+                let t = &view.toks[i];
+                Some(json!({"range": range(view.text, start(t), t.end), "placeholder": t.text}))
+            }
+            Err(why) => refuse(why),
+        }
+    }
+
+    /// All the places or none: with one that isn't understood, the program could change its meaning.
+    fn rename(&self, view: &View, at: usize, new: &str) -> Option<Value> {
+        let (i, mut wanted) = match self.renamed(view, at) {
+            Ok(found) => found,
+            Err(why) => return refuse(why),
+        };
+        let old = view.toks[i].text;
+        let letter = |c: char| c.is_ascii_alphabetic() || c == '_';
+        if !new.starts_with(letter) || !new.chars().all(|c| letter(c) || c.is_ascii_digit()) {
+            return refuse(format!("`{new}` isn't a name."));
+        }
+        if index::RESERVED.contains(&new) || view.index.types.iter().any(|t| t == new) {
+            return refuse(format!("`{new}` is a word of the language."));
+        }
+        if new == old {
+            return Some(json!({"changes": {}}));
+        }
+
+        // the overloads of a function are one name
+        let first = wanted[0].clone();
+        if first.is("Function") {
+            let of = |d: &&Decl| d.is("Function") && d.owner == first.owner && d.space == first.space;
+            wanted = view.index.named(old).filter(of).cloned().collect();
+        }
+
+        let (found, unknown) = self.uses(view, &wanted, false);
+        if let Some((file, place)) = unknown.first() {
+            let line = place["start"]["line"].as_u64().unwrap_or(0) + 1;
+            return refuse(format!(
+                "{} of the places with `{old}` can't be understood, and nothing was changed. The first is {file}:{line}.",
+                unknown.len()
+            ));
+        }
+        for (file, _) in &found {
+            let text = if file == view.path { view.text.to_string() } else { self.text(file).unwrap_or_default() };
+            let there = View::new(view.index, file, &text);
+            let taken = there.places_of(new).iter().find(|i| {
+                let at = start(&there.toks[**i]);
+                if there.is_keyword(**i) {
+                    return false;
+                }
+                // a local is only in the way where it's seen
+                !first.local && there.before_member(**i).is_none()
+                    || there.spans().iter().any(|(from, to, d)| {
+                        d.name == old && *from <= at && at <= *to && wanted.contains(d)
+                    })
+                    // a name that is declared before, and whose uses would now be of the other
+                    || there.spans().iter().any(|(from, to, d)| {
+                        d.name == new && wanted.iter().any(|w| there.locate(w).is_some_and(|(p, _)| *from <= p && p <= *to))
+                    })
+            });
+            let taken = taken.map(|i| start(&there.toks[*i]));
+            if let Some(at) = taken {
+                let line = text[..at].matches('\n').count() + 1;
+                return refuse(format!("`{new}` is already in use in {file}:{line}."));
+            }
+        }
+        if view.index.named(new).any(|d| !d.local && d.owner == first.owner && (first.owner.is_some() || view.sees(d))) {
+            return refuse(format!("there is already a `{new}`."));
+        }
+
+        let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
+        for (file, range) in found {
+            changes.entry(uri_of(&file)).or_default().push(json!({"range": range, "newText": new}));
+        }
+        Some(json!({"changes": changes}))
     }
 
     fn about(&self, d: &Decl) -> String {
@@ -605,6 +757,66 @@ impl Server {
     }
 }
 
+/// What each name is, for the editor to give it a color: five numbers for each one, that start from the one before.
+fn colors(view: &View, first: usize, last: usize) -> Value {
+    let color = |name: &str| COLORS.iter().position(|c| *c == name).unwrap_or(0);
+    let mark = |name: &str| 1 << MARKS.iter().position(|m| *m == name).unwrap_or(0);
+    let library = libraries().unwrap_or_default();
+
+    let mut out: Vec<usize> = vec![];
+    let (mut line, mut line_start) = (0, 0);
+    let (mut old_line, mut old_character) = (0, 0);
+    for (i, t) in view.toks.iter().enumerate() {
+        let from = start(t);
+        while let Some(n) = view.text[line_start..from].find('\n') {
+            (line, line_start) = (line + 1, line_start + n + 1);
+        }
+        if from < first || from >= last || !is_name(t) || t.text == "self" || t.text.starts_with('@') {
+            continue;
+        }
+        let (kind, marks) = if view.is_keyword(i) {
+            if matches!(t.text, "true" | "false" | "nil") {
+                continue; // they have a color of their own
+            }
+            (color("keyword"), 0)
+        } else {
+            match view.meaning(i) {
+                Some(Meaning::Type(_)) => (color("type"), mark("defaultLibrary")),
+                Some(Meaning::Space(_)) => (color("namespace"), 0),
+                Some(Meaning::Decls(all)) => {
+                    let d = &all[0];
+                    let kind = match d.what.as_str() {
+                        "Function" if d.method => "method",
+                        "Function" => "function",
+                        "Type" => "type",
+                        "Module" => "namespace",
+                        "Parameter" => "parameter",
+                        _ => "variable",
+                    };
+                    let here = d.file == view.path && view.locate(d) == Some((from, t.end));
+                    let mut marks = if here { mark("declaration") } else { 0 };
+                    if d.is("Constant") {
+                        marks |= mark("constant");
+                    }
+                    if Path::new(&d.file).starts_with(&library) {
+                        marks |= mark("defaultLibrary");
+                    }
+                    (color(kind), marks)
+                }
+                _ => continue,
+            }
+        };
+        let units = |text: &str| text.encode_utf16().count();
+        let character = units(&view.text[line_start..from]);
+        // `panic!` has its mark in the same color
+        let length = units(t.text) + (kind == 0 && view.text[t.end..].starts_with('!')) as usize;
+        let before = if line == old_line { old_character } else { 0 };
+        out.extend([line - old_line, character - before, length, kind, marks]);
+        (old_line, old_character) = (line, character);
+    }
+    json!({"data": out})
+}
+
 // The numbers are of the protocol (`CompletionItemKind`)
 fn item(d: &Decl) -> Value {
     let kind = match d.what.as_str() {
@@ -663,7 +875,12 @@ fn complete(view: &View, at: usize) -> Value {
     let private = |d: &&Decl| !d.name.starts_with('_');
     items.extend(view.index.decls.iter().filter(|d| view.sees(d)).filter(private).map(item));
     items.extend(view.index.types.iter().map(|t| json!({"label": t, "kind": 22})));
-    items.extend(docs::KEYWORDS.iter().map(|k| json!({"label": k, "kind": 14})));
+    // `where` only goes in a `concept` or in a `case`, and there nothing else does
+    if view.takes_where(next) {
+        return json!([{"label": "where", "kind": 14}]);
+    }
+    let keywords = docs::KEYWORDS.iter().filter(|k| **k != "where");
+    items.extend(keywords.map(|k| json!({"label": k, "kind": 14})));
     unique(items)
 }
 

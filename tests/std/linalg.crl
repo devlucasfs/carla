@@ -1,0 +1,67 @@
+-- `linalg`: each answer is looked at by what it has to be (Q * R is A, X * A is B...), in many sizes, in float64 and in
+-- float32. The numbers that are written were compared with the ones of NumPy.
+const io := @import("stdio");
+..@import("linalg");
+..@import("math");
+unsafe!;
+const TOL_d := 1.0e-12;
+const TOL_s := 1.0e-4;
+@for |t, T, vec, mat, tensor| in (|d, float64, vec, mat, tensor|, |s, float32, vecf, matf, tensorf|) {
+void fill_$t = fn($T* c, ulong n, ulong seed) { let i := 0 as ulong; while i < n { let v := .(i * i * 31 + i * 17 + seed * 7919) % 1009; c[i] = .(v as int as $T) / 1009.0 as $T - 0.5 as $T; i++; } }
+$mat rnd_$t = fn(ulong m, ulong n, ulong seed) { let a := $mat.init(m, n); fill_$t(a.items(), m * n, seed); return a; }
+void say_$t = fn(c_strz name, ulong n, $T* c, ulong count) {
+    let s := 0.0; let i := 0 as ulong; while i < count { let w := .(i * 37 % 101) as int - 50; s = s + .(c[i] as float64) * .(w as float64); i++; }
+    if n <= 13 && @sizeof($T) == 8 { io.printf("% % %\n", name, n, .(s * 100000.0)::round() / 100000.0); }
+}
+void ok_$t = fn(c_strz name, ulong n, $T err, ulong size) { let most := TOL_$t as $T; if !.(err <= most * .(size as int as $T)) { io.printf("BAD % % %\n", name, n, err); } }
+void square_$t = fn(ulong n) {
+    let m := n + 3; let a := rnd_$t(m, n, 1 as ulong); let b := rnd_$t(n, n + 5, 2 as ulong); let c := a.mul(b); say_$t("mul", n, c.items(), m * .(n + 5));
+    let q0 := rnd_$t(n, n, 3 as ulong); let sq := q0.copy(); let i := 0 as ulong; while i < n { sq.set(i, i, sq.at(i, i) + 3.0 as $T); i++; }
+    let tr := a.transposed(); say_$t("transposed", n, tr.items(), m * n);
+    let g := a.turned_mul(a); say_$t("turned_mul", n, g.items(), n * n);
+    let view := a.block(1 as ulong, 0 as ulong, n, n); let vm := view.mul(sq); say_$t("view", n, vm.items(), n * n); let vn := .[$T; 1] { view.norm() }; say_$t("norms", n, &vn as $T*, 1 as ulong);
+    let x := $vec.init(n); fill_$t(x.items(), n, 5 as ulong); let y := a.mul_vec(x); say_$t("mul_vec", n, y.items(), m);
+    let z := a.vec_mul(y); say_$t("vec_mul", n, z.items(), n); let e1 := a.add(a); let e2 := view.times(sq); say_$t("times", n, e2.items(), n * n); let e3 := e2.over(sq); ok_$t("over", n, e3.sub(view)::max_abs(), 1 as ulong);
+    let nn := .[$T; 6] { a.norm(), a.norm_1(), a.norm_inf(), sq.trace(), a.max_abs(), x.dot(x) }; say_$t("numbers", n, &nn as $T*, 6 as ulong);
+    let small := .[$T; 1] { sq.scaled(0.4 as $T)::det() }; if n <= 65 { say_$t("det", n, &small as $T*, 1 as ulong); }
+    if var s1, good := sq.solve(b); true { if !good { io.println("BAD solve"); } let back := sq.mul(s1); ok_$t("solve", n, back.sub(b)::max_abs(), n); say_$t("solve", n, s1.items(), n * .(n + 5)); }
+    if var s2, good := sq.solve(x); true { ok_$t("solve vec", n, sq.mul_vec(s2)::sub(x)::max_abs(), n); }
+    if var inv, good := sq.inverse(); true { ok_$t("inverse", n, inv.mul(sq)::sub($mat.identity(n))::max_abs(), n); }
+    i = 0 as ulong; while i < n { g.set(i, i, g.at(i, i) + 1.0 as $T); i++; }
+    if var l, good := g.cholesky(); true { if !good { io.println("BAD cholesky"); } ok_$t("cholesky", n, l.mul(l.transposed())::sub(g)::max_abs(), n); say_$t("cholesky", n, l.items(), n * n); }
+    if var q, r := a.qr(); true { ok_$t("qr", n, q.mul(r)::sub(a)::max_abs(), n); ok_$t("qr q", n, q.turned_mul(q)::sub($mat.identity(n))::max_abs(), n); let ar := $vec.init(n); i = 0 as ulong; while i < n { let v := r.at(i, i); if v < 0.0 as $T { v = 0.0 as $T - v; } ar.set(i, v); i++; } say_$t("qr r", n, ar.items(), n); }
+    if var q, r := b.qr(); true { ok_$t("qr wide", n, q.mul(r)::sub(b)::max_abs(), n); }
+    let sym := q0.add(q0.transposed());
+    if var w, v, good := sym.eigen_symmetric(); true { if !good { io.println("BAD eigen"); } let vw := v.copy(); i = 0 as ulong; while i < n { let j := 0 as ulong; while j < n { vw.set(i, j, v.at(i, j) * w.at(j)); j++; } i++; }
+        ok_$t("eigen", n, sym.mul(v)::sub(vw)::max_abs(), n + 10); ok_$t("eigen v", n, v.turned_mul(v)::sub($mat.identity(n))::max_abs(), n + 10); say_$t("eigen", n, w.items(), n); }
+    if n <= 130 {
+        @for k in (a, b) { if var u$k, s$k, v$k := $k.svd(); true { let us$k := u$k.copy(); i = 0 as ulong; while i < us$k.lines() { let j := 0 as ulong; while j < n { us$k.set(i, j, u$k.at(i, j) * s$k.at(j)); j++; } i++; }
+            ok_$t("svd", n, us$k.mul(v$k)::sub($k)::max_abs(), n + 10); ok_$t("svd u", n, u$k.turned_mul(u$k)::sub($mat.identity(n))::max_abs(), n + 10); ok_$t("svd v", n, v$k.mul(v$k.transposed())::sub($mat.identity(n))::max_abs(), n + 10); say_$t("svd", n, s$k.items(), n); } }
+        let pi := a.pseudo_inverse(); ok_$t("pinv", n, a.mul(pi)::mul(a)::sub(a)::max_abs(), n + 10); if a.rank() != n { io.println("BAD rank"); } 
+        let low := a.mul(rnd_$t(n, 2 as ulong, 9 as ulong))::mul(rnd_$t(2 as ulong, n + 1, 8 as ulong)); if low.rank() != la_least(n, 2 as ulong) { io.println("BAD low rank"); }
+        if var u, s, v := low.svd(); true { ok_$t("svd low v", n, v.mul(v.transposed())::sub($mat.identity(s.size()))::max_abs(), n + 10); }
+    }
+    if var ls, good := a.least_squares(c); true { ok_$t("least squares", n, ls.sub(b)::max_abs(), n * 10); }
+    if n <= 33 { let p := sq.scaled(0.2 as $T)::power(5); say_$t("power", n, p.items(), n * n); }
+}
+void tensors_$t = fn() {
+    let a := $tensor.init(4 as ulong, 3 as ulong, 5 as ulong); fill_$t(a.items(), 60 as ulong, 1 as ulong); let b := $tensor.init(4 as ulong, 5 as ulong, 6 as ulong); fill_$t(b.items(), 120 as ulong, 2 as ulong);
+    let c := $tensor.init(3 as ulong, 1 as ulong); fill_$t(c.items(), 3 as ulong, 3 as ulong);
+    let r := a.add(c); say_$t("t add", 0 as ulong, r.items(), r.count()); r = a.transposed(0 as ulong, 2 as ulong)::times(a.select(0 as ulong, 1 as ulong)::transposed(0 as ulong, 1 as ulong)::reshaped_$t()); say_$t("t times", 0 as ulong, r.items(), r.count());
+    @for ax in (0, 1, 2) { r = a.sum($ax as ulong); say_$t("t sum", $ax as ulong, r.items(), r.count()); r = a.max($ax as ulong); say_$t("t max", $ax as ulong, r.items(), r.count()); r = a.mean($ax as ulong); say_$t("t mean", $ax as ulong, r.items(), r.count()); r = a.min($ax as ulong); say_$t("t min", $ax as ulong, r.items(), r.count()); }
+    r = a.matmul(b); say_$t("t matmul", 0 as ulong, r.items(), r.count()); r = a.matmul(b.select(0 as ulong, 2 as ulong)); say_$t("t matmul b", 0 as ulong, r.items(), r.count());
+    let s := a.slice(2 as ulong, 1 as ulong, 4 as ulong)::copy(); say_$t("t slice", 0 as ulong, s.items(), s.count());
+    let order := .[ulong; 3] { 2, 0, 1 }; let p := a.permute(&order as ulong*)::copy(); say_$t("t permute", 0 as ulong, p.items(), p.count());
+    @for |n, how| in (|1, "bij,bjk->bik"|, |2, "bij,bjk->kib"|, |3, "bij,cjk->bcik"|, |4, "bij,bjk->ikb"|) { r = $tensor.einsum($how, a, b); say_$t($how, $n as ulong, r.items(), r.count()); }
+    r = $tensor.einsum("ijk,ijk->", a, a); say_$t("ijk,ijk->", 0 as ulong, r.items(), 1 as ulong); r = $tensor.einsum("ijk,kl->lji", a, b.select(0 as ulong, 1 as ulong)); say_$t("ijk,kl->lji", 0 as ulong, r.items(), r.count());
+    r = $tensor.einsum("ijk,lm->mkjil", a, c); say_$t("ijk,lm->mkjil", 0 as ulong, r.items(), r.count()); r = $tensor.einsum("ijk,ij->k", a, a.select(2 as ulong, 0 as ulong)); say_$t("ijk,ij->k", 0 as ulong, r.items(), r.count());
+    r = a.contract(b.transposed(0 as ulong, 1 as ulong), 1 as ulong); say_$t("t contract", 0 as ulong, r.items(), r.count());
+}
+extend $tensor { $tensor reshaped_$t = fn(self) { let s := .[ulong; 3] { 5, 3, 1 }; self.*.copy()::reshape(&s as ulong*, 3 as ulong) } }
+}
+@_start
+int main = fn() {
+    @for n in (1, 2, 3, 5, 7, 8, 13, 17, 33, 50, 64, 65, 97, 130) { square_d($n as ulong); square_s($n as ulong); }
+    tensors_d(); tensors_s();
+    0
+}

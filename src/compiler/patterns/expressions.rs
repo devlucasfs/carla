@@ -2108,6 +2108,7 @@ fn pick_overload(
             return Ok((base.to_string(), ret, check_floats(label, &params, args)?));
         }
         1 => {
+            syms.check_denied(&all[0].symbol, label)?;
             let args = check_floats(label, &all[0].sig.fixed, args)?;
             return Ok((all[0].symbol.clone(), all[0].ret.clone(), args));
         }
@@ -2155,6 +2156,7 @@ fn pick_overload(
     }
 
     let chosen = winners[0];
+    syms.check_denied(&chosen.symbol, label)?;
 
     let args = args
         .into_iter()
@@ -3066,6 +3068,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             _ => return Err(format!("can't take `::{label}`: '{label}' isn't a function")),
         }
 
+        self.syms.check_denied(name, label)?;
         let ret = symbol_ty(name, sym)?;
         check_fn_ref_target(label, &ret)?;
 

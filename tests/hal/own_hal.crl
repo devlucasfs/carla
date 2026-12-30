@@ -15,7 +15,7 @@ constexpr(runa: arch == avr) {
     }
     void my_send = fn(uint8 v) { while reg[mem, 0xC0, 8, 5..=5].* == 0 {} reg[mem, 0xC6, 8] = v as int8; }
 }
-constexpr(runa: arch == xtensa_lx7) {
+constexpr(runa: arch == xtensa_lx6 or arch == xtensa_lx7) {
     extern int gpio_set_level = fn(int pin, int on);
     extern int gpio_get_level = fn(int pin);
     extend my_pin {

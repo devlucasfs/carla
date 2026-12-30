@@ -133,6 +133,9 @@ impl Signature {
     }
 }
 
+/// Starts the reason of an `@error`. With one of these, what the other parsers say of the same code is noise.
+pub const DENIED_HERE: &str = "can't be used here:";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overload {
     pub symbol: String,
@@ -162,6 +165,8 @@ pub struct Symbols {
     loops: usize,
     overloads: HashMap<String, Vec<Overload>>,
     exporting: bool,
+    /// The functions that can't be used in this target, and why (`fn() @error("why");`).
+    denied: HashMap<String, String>,
     /// Is the function that is being compiled `unsafe!`? And the files that are.
     unsafe_function: bool,
     unsafe_files: HashSet<FileId>,
@@ -422,6 +427,10 @@ impl Symbols {
             .find(|(got, sig, _)| got.to_string() == ret && sig.iter().map(CarlaType::to_string).eq(args.iter().cloned()))
             .map(|(_, _, method)| method)
             .ok_or_else(|| format!("it has a `.{}`, but not a {}", need.name, need.describe(ty)))
+            .and_then(|method| {
+                self.check_denied(&method.symbol, &format!("{}.{}", ty.to_string(), need.name))?;
+                Ok(method)
+            })
     }
 
     pub fn check_concept(&self, name: &str, ty: &CarlaType) -> Result<(), String> {
@@ -873,6 +882,21 @@ impl Symbols {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn deny(&mut self, symbol: &str, why: Option<String>) {
+        match why {
+            Some(why) => self.denied.insert(symbol.to_string(), why),
+            None => self.denied.remove(symbol),
+        };
+    }
+
+    /// An error when `symbol`, that the program calls `label`, has an `@error` in the place of its body.
+    pub fn check_denied(&self, symbol: &str, label: &str) -> Result<(), String> {
+        match self.denied.get(symbol) {
+            Some(why) => Err(format!("`{label}` {DENIED_HERE} {why}")),
+            None => Ok(()),
+        }
     }
 
     pub fn add_overload(&mut self, base: &str, overload: Overload) {

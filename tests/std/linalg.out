@@ -1,0 +1,146 @@
+mul 1 18.21118
+transposed 1 -21.46333
+turned_mul 1 -31.42721
+view 1 -60.28321
+norms 1 -19.79683
+mul_vec 1 5.54133
+vec_mul 1 8.11377
+times 1 -60.28321
+numbers 1 -169.11297
+det 1 -60.90188
+solve 1 5.55541
+cholesky 1 -63.80722
+qr r 1 -39.64039
+eigen 1 -4.50942
+svd 1 -39.64039
+svd 1 -35.78025
+power 1 -4.18913
+mul 2 -12.16105
+transposed 2 26.81417
+turned_mul 2 -47.70119
+view 2 60.94313
+norms 2 -31.59452
+mul_vec 2 1.18848
+vec_mul 2 14.82131
+times 2 48.24455
+numbers 2 -310.43165
+det 2 -81.99862
+solve 2 3.99461
+cholesky 2 -106.27064
+qr r 2 -49.77074
+eigen 2 -10.00607
+svd 2 -53.03093
+svd 2 -56.25052
+power 2 -9.32594
+mul 3 -19.91679
+transposed 3 -79.9222
+turned_mul 3 -9.32581
+view 3 194.94374
+norms 3 -44.34562
+mul_vec 3 6.51258
+vec_mul 3 9.32452
+times 3 91.59078
+numbers 3 -418.49581
+det 3 -78.64397
+solve 3 -8.53156
+cholesky 3 -6.31387
+qr r 3 -33.78499
+eigen 3 74.78065
+svd 3 -56.36523
+svd 3 -72.67553
+power 3 -2.12532
+mul 5 54.93464
+transposed 5 -94.75619
+turned_mul 5 -85.42946
+view 5 -203.87801
+norms 5 -80.50715
+mul_vec 5 1.41211
+vec_mul 5 0.36746
+times 5 -74.05231
+numbers 5 -704.41545
+det 5 -135.01937
+solve 5 10.31167
+cholesky 5 -93.52207
+qr r 5 -73.95531
+eigen 5 41.51384
+svd 5 -82.39671
+svd 5 -91.70623
+power 5 -3.24057
+mul 7 16.78717
+transposed 7 -114.61497
+turned_mul 7 89.58268
+view 7 -151.91592
+norms 7 -106.45324
+mul_vec 7 10.24835
+vec_mul 7 -18.44184
+times 7 -41.20153
+numbers 7 -949.09591
+det 7 -193.41554
+solve 7 13.5493
+cholesky 7 154.83805
+qr r 7 -73.39888
+eigen 7 66.79539
+svd 7 -90.71841
+svd 7 -92.58504
+power 7 3.63688
+mul 8 -2.4309
+transposed 8 27.79534
+turned_mul 8 -124.69404
+view 8 108.45539
+norms 8 -123.74591
+mul_vec 8 -23.09584
+vec_mul 8 -17.14016
+times 8 -45.19048
+numbers 8 -1077.76435
+det 8 -227.32985
+solve 8 14.57075
+cholesky 8 -104.35006
+qr r 8 -75.5487
+eigen 8 96.74587
+svd 8 -99.93456
+svd 8 -90.25598
+power 8 -10.9138
+mul 13 92.96927
+transposed 13 53.19326
+turned_mul 13 -224.8996
+view 13 -107.317
+norms 13 -189.8777
+mul_vec 13 -34.11586
+vec_mul 13 -79.20154
+times 13 41.93767
+numbers 13 -1709.84321
+det 13 -536.98116
+solve 13 -10.88347
+cholesky 13 -217.82039
+qr r 13 -63.60617
+eigen 13 96.8118
+svd 13 -118.83257
+svd 13 -116.77632
+power 13 -22.68854
+t add 0 49.70763
+t times 0 0.60609
+t sum 0 57.94351
+t max 0 -42.92616
+t mean 0 14.48588
+t min 0 30.19277
+t sum 1 -74.92567
+t max 1 -80.04063
+t mean 1 -24.97522
+t min 1 4.65312
+t sum 2 -54.89346
+t max 2 -48.00644
+t mean 2 -10.97869
+t min 2 29.50991
+t matmul 0 -16.44408
+t matmul b 0 -7.69192
+t slice 0 -22.26214
+t permute 0 18.04311
+bij,bjk->bik 1 -16.44408
+bij,bjk->kib 2 11.42642
+bij,cjk->bcik 3 75.12011
+bij,bjk->ikb 4 30.40102
+ijk,ijk-> 0 -287.0556
+ijk,kl->lji 0 -41.15515
+ijk,lm->mkjil 0 5.52891
+ijk,ij->k 0 -47.16711
+t contract 0 -39.7115

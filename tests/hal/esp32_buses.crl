@@ -1,0 +1,53 @@
+-- The I2C of the chip and the SPI, with and without DMA, in the ESP32, ESP32-S3 and ESP32-C3. No wires:
+-- what goes out of MOSI comes back to MISO inside of the chip, and nobody is in the I2C.
+..@import("hal");
+
+constexpr(runa: chip == "esp32") { const OUT := 23; const BACK := 64; const SELECT := 5; }
+constexpr(runa: chip == "esp32s3") { const OUT := 11; const BACK := 102; const SELECT := 10; }
+constexpr(runa: chip == "esp32c3") { const OUT := 6; const BACK := 64; const SELECT := 10; }
+
+void turn_back = fn() { esp_rom_gpio_connect_in_signal(OUT, BACK, 0); }
+
+-- How many of the 64 numbers aren't the same after they went and came back
+int turn = fn<B: SpiBus>(B* bus, uint32* p, int size) {
+    bus.*.begin(); bus.*.exchange(p as byte*, size); bus.*.end();
+    let bad := 0;
+    for int i = 0; i < 64; i++ { if p[i] != .(i as uint32) * 2654435761 { bad++; } }
+    return bad;
+}
+
+void loop = fn<B: SpiBus>(uart* out, c_strz name, B* bus) {
+    let some := .[uint32; 64] { :: };
+    let p := &some as uint32*;
+    for int i = 0; i < 64; i++ { p[i] = .(i as uint32) * 2654435761; }
+    out.*.print(name);
+    @for size in (1, 3, 64, 65, 255) { out.*.print(" "); out.*.print(turn(bus, p, $size)); }
+    let from := micros();
+    bus.*.write(p as byte*, 256);
+    out.*.print(" us "); out.*.println(micros() - from);
+}
+
+@_start
+int main = fn() {
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    out.println("buses"); out.flush();
+    let bus := spi.init(SELECT, 10000000 as uint32); turn_back();
+    out.print("swap "); out.println(bus.swap(165 as uint8));
+    loop(&out, "spi bad", &bus); out.flush();
+
+    let wire := i2c.init(SDA, SCL, 400);
+    let w := &wire; out.print("of the chip "); out.println(w->2.* < 0);
+    let again := i2c.init(SDA, SCL, 100);
+    let a := &again; out.print("the same bus "); out.println(a->2.* < 0);
+    out.print("nobody "); out.print(wire.found(80 as uint8)); out.print(" "); out.print(wire.set(80 as uint8, 1 as uint8, 2 as uint8));
+    if var _v, ok := wire.get(80 as uint8, 1 as uint8); true { out.print(" "); out.println(ok); }
+    out.flush();
+
+    let dma := spi_dma.init(SELECT, 10000000 as uint32); turn_back();
+    out.print("dma "); out.println(dma.ok());
+    loop(&out, "dma bad", &dma);
+    out.flush();
+    out.println("done"); out.flush();
+    0
+}

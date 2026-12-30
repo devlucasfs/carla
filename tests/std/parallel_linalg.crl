@@ -1,0 +1,20 @@
+-- The answers of all the cores against the ones of one
+const io := @import("stdio");
+..@import("parallel_linalg");
+unsafe!;
+
+@for |t, T, vec, mat, few| in (|d, float64, vec, mat, 1000000000.0|, |s, float32, vecf, matf, 1000.0|) {
+    void look_$t = fn(ulong m, ulong n) {
+        let a := $mat.init(m, n); let b := $mat.init(n, m + 7); let i := 0 as ulong; let c := a.items(); let d := b.items(); let far := 1.0 as $T / $few as $T;
+        while i < m * n { c[i] = .(.(i * i * 31 + i * 17) % 1009) as int as $T / 1009.0 as $T - 0.5 as $T; i++; }
+        i = 0 as ulong; while i < n * .(m + 7) { d[i] = .(.(i * i * 13 + i * 7) % 1013) as int as $T / 1013.0 as $T - 0.5 as $T; i++; }
+        let one := a.mul(b); let all := par_mul(a, b); let turned := b.transposed(); let g := turned.mul(b.transposed()::transposed()); let k := g.lines(); i = 0 as ulong; while i < k { g.set(i, i, g.at(i, i) + 5.0 as $T); i++; }
+        io.printf("% % mul %", .(m as int), .(n as int), all.near(one, far));
+        let rhs := one.transposed(); if var x, good := par_solve(g, rhs); true { io.printf(" solve % %", good, g.mul(x)::near(rhs, far * 10.0 as $T)); }
+        if var l, good := par_cholesky(g); true { io.printf(" cholesky % %", good, l.mul(l.transposed())::near(g, far)); }
+        if var q, r := par_qr(g); true { io.printf(" qr % %", q.mul(r)::near(g, far), q.turned_mul(q)::near($mat.identity(k), far)); }
+        if var w, v, good := par_eigen_symmetric(g); true { let s := v.copy(); i = 0 as ulong; while i < k { let j := 0 as ulong; while j < k { s.set(i, j, v.at(i, j) * w.at(j)); j++; } i++; } io.printf(" eigen % %\n", good, g.mul(v)::near(s, far * 10.0 as $T)); }
+    }
+}
+@_start
+int main = fn() { @for |m, n| in (|3, 5|, |200, 180|, |331, 257|, |400, 90|) { look_d($m as ulong, $n as ulong); look_s($m as ulong, $n as ulong); } 0 }

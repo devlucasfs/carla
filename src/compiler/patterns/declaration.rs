@@ -324,6 +324,7 @@ pub fn work(
                     identifier.column
                 );
                 let fname = declare_function(syms, name, ret, sig, exported, at)?;
+                syms.deny(&fname, lambda::peek_denied(iterator));
                 if probe::on() {
                     let (params, method) = lambda::peek_params(syms, iterator);
                     let owner = syms.extending().map(CarlaType::to_string);

@@ -5,7 +5,7 @@ use crate::{
         node::Node::{self, Expression, Function, InternalType, Nop},
         patterns::{
             expressions::{self, Compiled},
-            lambda::LambdaRunner::{Expr, Foward, Scope},
+            lambda::LambdaRunner::{Denied, Expr, Foward, Scope},
             types::{self, CarlaType, Shape, Variadic, ANY_DIM},
         },
         probe::{self, What},
@@ -13,7 +13,7 @@ use crate::{
             Keywords::{Mut, NoPanic, Unsafe, Volatile},
             PBB::{Brace, Paren},
             Token,
-            TokenKind::{Arrow, Comma, Identifier, Keyword, Semi, Wild},
+            TokenKind::{Arrow, Comma, Identifier, Keyword, Semi, String as Str, Wild},
         },
         symbols::{Signature, Symbols},
     },
@@ -29,6 +29,8 @@ pub enum LambdaRunner {
     Scope(Vec<Context>),
     Expr(Compiled),
     Foward,
+    /// `fn(...) @error("why");`: there is no function, and who calls it gets the text.
+    Denied,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +65,40 @@ pub fn modifiers(iterator: &mut ContextIterator<'_>) -> Result<Modifiers, String
         }
         iterator.next();
     }
+}
+
+pub const DENIED: &str = "@error";
+
+/// `("why");`, after the `@error`.
+pub fn denied(iterator: &mut ContextIterator<'_>) -> Result<String, String> {
+    let err = || format!("`{DENIED}` in the place of the body says why the function can't be used: `fn() {DENIED}(\"why\");`");
+    let why = match iterator.next() {
+        Some(Block(Paren, args)) => match args.as_slice() {
+            [Common(t)] => match &t.kind {
+                Str(why) if !why.is_empty() => why.clone(),
+                _ => return Err(err()),
+            },
+            _ => return Err(err()),
+        },
+        _ => return Err(err()),
+    };
+    match iterator.next() {
+        Some(Common(t)) if t.kind == Semi => Ok(why),
+        _ => Err(err()),
+    }
+}
+
+/// Why the function that comes now can't be used, when it has an `@error` in the place of its body.
+pub fn peek_denied(iterator: &mut ContextIterator<'_>) -> Option<String> {
+    let backup = iterator.position();
+    iterator.next(); // `fn`
+    iterator.next(); // its parameters
+    let why = modifiers(iterator).ok().and_then(|_| match iterator.next() {
+        Some(Common(t)) if matches!(&t.kind, Identifier(id) if id == DENIED) => denied(iterator).ok(),
+        _ => None,
+    });
+    iterator.def(backup);
+    why
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -411,6 +447,19 @@ pub fn work_in(
             mutable,
             args,
         })),
+        Some(Common(t)) if matches!(&t.kind, Identifier(id) if id == DENIED) => {
+            denied(iterator)?;
+            Ok(Function(Lambda {
+                modifiers,
+                run: Denied,
+                no_mangled: false,
+                public: true,
+                extension,
+                dyn_len,
+                mutable,
+                args,
+            }))
+        }
         Some(Common(arrow)) if arrow.kind == Arrow => {
             let err = "Enter a valid expression in the function return".into();
             let Some(Common(next)) = iterator.next() else {

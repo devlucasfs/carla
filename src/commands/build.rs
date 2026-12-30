@@ -157,6 +157,18 @@ const CHIPS: &[(&str, &str)] = &[
     ("esp32c3", "riscv32imc"),
 ];
 
+/// The microcontroller of a target that isn't `llvm`: what `-M` says, or the one that the target has.
+/// `xtensa_lx7` alone is still the ESP32, as when it was the only name of the Xtensas.
+pub fn chip_of(arch: &str, board: Option<&str>) -> String {
+    match (arch, board) {
+        ("avr_atmega328p", None | Some("arduino")) => "atmega328p",
+        ("xtensa_lx6" | "xtensa_lx7", None) => "esp32",
+        (a, Some(board)) if a.starts_with("avr") || a.starts_with("xtensa") => board,
+        _ => "",
+    }
+    .into()
+}
+
 /// A bare-metal core of `--larch:<core>` (`<arch>[+<ext>...]`, the same for every vendor):
 /// Carla's name of its arch, as in constexpr.lua (`armv7em+fp` -> armv7em, `armv8m.main+dsp` ->
 /// armv8m, `riscv32imc` -> riscv32). Morgana checks the extensions (llvm/asmgen.hpp, `core_t`).
@@ -636,12 +648,13 @@ command_fn!(build(args) {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os, libc, larch, chip, floats, wide, pretty = '{arch}', '{}', '{0}', '', '', {floats}, {wide}, {pretty}",
+                    "local arch, os, libc, larch, chip, floats, wide, pretty = '{arch}', '{}', '{0}', '', '{}', {floats}, {wide}, {pretty}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
                         os.clone()
-                    }
+                    },
+                    chip_of(arch, mcu.as_deref())
                 ));
             }
 
@@ -925,7 +938,7 @@ pub const BUILD: Command = command! {
     name: "build",
     description: "Compile your project",
     since: FIRST_VERSION_EVER,
-    example: "carla build -t xtensa_lx7 -M esp32 -o native_bin",
+    example: "carla build -t xtensa_lx6 -M esp32 -o native-bin",
     flags: {
         Evaluated("constexpr", "C") => "Lua Defines file",
         Evaluated("main", "m") => "Entrypoint file",

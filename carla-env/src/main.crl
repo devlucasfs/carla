@@ -1,8 +1,23 @@
-const io := @import("stdio");
+..@import("strings");
+..@import("nashj");
+..@import("stdio");
 
 @_start
-int abc  = fn() -> 123;
 int main = fn() {
-    _ = abc();
-    0
+    let allocator := nashj.start(2048);
+    let space := allocator.alloc(1024);
+    let raw_ptr := space.*.raw();
+
+    let msg := "Hello, world!"::to_string();
+    for let i := 0; i < msg.len() as int; i++ {
+        raw_ptr[i] = msg.as_cstr()[i];
+    }
+
+    let where := 123;
+
+    printf("before dump: \"%\"\n", raw_ptr as c_strz);
+    allocator.dump(space);
+    allocator.destroy();
+
+    printf("after dump: \"%\"\n", raw_ptr as c_strz);
 }

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::{
     cbinds::Runa,
-    commands::build::BUILD_EXTENSOR,
+    commands::build::{self, BUILD_EXTENSOR},
     compiler::{
         charsert,
         patterns::concept_fn,
@@ -22,7 +22,7 @@ use crate::{
         scanner::{FORWARDS, file_path},
         symbols::Symbols,
     },
-    utils::sys,
+    utils::{eva::{Eva, EvaValue}, sys},
 };
 
 /// The compiler and the scripts of Runa can also print.
@@ -128,10 +128,28 @@ fn path(at: Loc) -> &'static str {
     file_path(at.file).trim_end_matches(FORWARDS)
 }
 
-/// Prepares the machine of `carla build` without `-t`: this one.
+/// The first artifact of the target.eva when it's a microcontroller, and its chip: without it, all that `hal` has
+/// would be an error in the editor.
+fn microcontroller(root: &str) -> Option<(String, String)> {
+    let eva = Eva::try_open(&Path::new(root).join("target.eva").to_string_lossy()).ok()?;
+    let build::Build::Pattern(first) = build::build_patterns(&eva).ok()?.into_iter().next()?.target else {
+        return None;
+    };
+    let board = match eva.get("target", "mcu") {
+        EvaValue::String(board) => Some(board),
+        _ => None,
+    };
+    let chip = build::chip_of(&first.arch, board.as_deref());
+    (!chip.is_empty()).then_some((first.arch, chip))
+}
+
+/// Prepares the machine of `carla build` without `-t`: the microcontroller of the project, or this one.
 fn target(root: &str, files: &Files, syms: &mut Symbols) {
-    let (arch, os) = sys::get(&crate::commands::build::Build::Auto);
-    let extensor = format!("{arch}-{os}");
+    let (mut arch, mut os) = sys::get(&build::Build::Auto);
+    let (mut extensor, mut chip) = (format!("{arch}-{os}"), String::new());
+    if let Some((board, its)) = microcontroller(root) {
+        (extensor, arch, os, chip) = (board.clone(), board, Default::default(), its);
+    }
     BUILD_EXTENSOR.with(|t| *t.borrow_mut() = extensor.clone());
 
     let own = Path::new(root).join("core").join("constexpr.lua");
@@ -148,7 +166,7 @@ fn target(root: &str, files: &Files, syms: &mut Symbols) {
     let wide = files.has_wide() && charsert::int_limit(&extensor) >= 2048;
     let os = if os.is_empty() { "none".to_string() } else { os.to_string() };
     Runa::starts(format!(
-        "local arch, os, larch, chip, floats, wide, pretty = '{arch}', '{os}', '', '', {}, {}, {}",
+        "local arch, os, larch, chip, floats, wide, pretty = '{arch}', '{os}', '', '{chip}', {}, {}, {}",
         files.has_floats() as u8, wide as u8, files.has_pretty() as u8,
     ));
 

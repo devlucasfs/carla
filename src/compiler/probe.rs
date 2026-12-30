@@ -13,7 +13,7 @@ use std::{
 use crate::compiler::{
     patterns::types::CarlaType,
     scanner::{FileId, Token, TokenKind::Identifier, file_path, intern_file},
-    symbols::Symbols,
+    symbols::{DENIED_HERE, Symbols},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +139,9 @@ pub fn syntax(token: &Token, errors: &[(&str, String)]) {
         return;
     }
     here(token.into());
+    if let Some((_, denied)) = errors.iter().find(|(_, message)| message.contains(DENIED_HERE)) {
+        return fail(denied);
+    }
     let mut lines: Vec<&str> = vec![];
     for (_, message) in errors.iter().rev() {
         if !lines.iter().any(|l| l.contains(message.as_str()) || message.contains(l)) {

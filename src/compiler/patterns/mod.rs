@@ -7,7 +7,7 @@ use crate::{
         iterator::ContextIterator, nesting::Context::Common, node::Node, probe::{self, Loc}, scanner::{
             BinOP::IterConcat,
             Keywords::{Break, Concept, Const, Constexpr, Continue, Defer, Export, Extend, Extern, Fn, For, If, Let, Namespace, Repeat, Return, SetSymbol, Switch, Unfold, Unsafe, Using, Volatile, While}, Token, TokenKind::{BinaryOperator, Identifier, Keyword, Semi, Sign, Wild}, file_path,
-        }, symbols::Symbols,
+        }, symbols::{DENIED_HERE, Symbols},
     }, utils::compiler_outputs::CompilerOutputs,
 };
 
@@ -108,6 +108,11 @@ pub fn warn(token: &Token, message: &str) {
 }
 
 fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> String {
+    let denied = errors.iter().find(|(_, message)| message.contains(DENIED_HERE));
+    let title = match denied {
+        Some((_, message)) => message.as_str(),
+        None => "unknown pattern",
+    };
     let line_no = token.line.max(1) as usize;
     let col = token.column.max(1) as usize;
 
@@ -130,7 +135,7 @@ fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> 
     out += &format!(
         "{}: {}\n",
         "error".red().bold(),
-        "unknown pattern".bold()
+        title.to_string().bold()
     );
     out += &format!(
         "{}{} {}:{}:{}\n",
@@ -192,7 +197,7 @@ fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> 
         col
     );
 
-    if !errors.is_empty() {
+    if !errors.is_empty() && denied.is_none() {
         out += &format!(
             "{} {} {}\n",
             pad,
@@ -281,6 +286,8 @@ fn module_statement(
         Identifier(id) => match id.as_str() {
             "@_start" => Some(import::start(syms)),
             "@import" => Some(Err("use `..@import(\"lib\");` or `const name := @import(\"lib\");`".into())),
+            // for the target of a `constexpr`: `constexpr(runa: ...) { @error("why"); }`
+            lambda::DENIED => Some(Err(lambda::denied(iterator).unwrap_or_else(|why| why))),
             "@outside" => Some(Err("an `@outside` goes at the top level of a file".into())),
             _ => None,
         },

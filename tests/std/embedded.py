@@ -3,7 +3,7 @@ that is a bus by itself), and the parts that need no chip."""
 import pathlib
 
 BUS = (pathlib.Path(__file__).resolve().parent / "bus.py").read_text()
-MEMORY = BUS[BUS.index("-- 0 SDA of the master"):BUS.index("bool hal_twi_start")]
+MEMORY = BUS[BUS.index("-- 0 SDA of the master"):BUS.index("int hal_twi_start")]
 # the state of the memory goes in each call, so any system can run it
 MEMORY = MEMORY[MEMORY.index("int line"):].replace("void delay_us = fn(int us) {}\n", "")
 for one in ("line", "sda", "scl"):

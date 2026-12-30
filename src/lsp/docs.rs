@@ -32,6 +32,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("@typeof", "@typeof(v)", "The type of a value, usable where a type goes."),
     ("@vtable", "@vtable(T) -> generic_ptr", "The hidden table of a type parameter, for who calls `::f<T>` by its address."),
     ("@zero", "@zero(T)", "A value of the type with everything at zero."),
+    ("@error", "fn(...) @error(\"why\");", "In the place of a body: the function can't be used in this target, and who calls it gets the text as an error of compilation."),
     ("@import", "..@import(\"lib\");\nconst name := @import(\"lib\");", "Brings the names of another file, here or into a namespace. `./` starts from the folder of this file."),
     ("@outside", "@outside { ... }", "Puts code out of the namespace that this file is imported into."),
     ("@_start", "@_start", "The entry point of the program: it calls `main`."),
