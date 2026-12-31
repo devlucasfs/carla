@@ -1,0 +1,67 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+using Node = |ulong `id:"key"`, ulong `id:"left"`, ulong `id:"right"`|;
+
+-- Node 0 is nobody. Inserts n keys, then looks for n others and adds up how deep each search went
+ulong solve = fn(ulong n) {
+    let nodes := alloc(.(n + 2) * @sizeof(Node) as ulong) as Node*;
+    let seed := next(42 as ulong);
+    let used := 1 as ulong;
+    let first := nodes + 1;
+    first->0.* = seed;
+    let i := 1 as ulong;
+    while i < n {
+        seed = next(seed);
+        let at := 1 as ulong;
+        while true {
+            let node := nodes + at;
+            let key := node->0.*;
+            if key == seed { break; }
+            let side := if seed < key : node->1 else node->2;
+            at = side.*;
+            if at == 0 {
+                used++;
+                side.* = used;
+                let fresh := nodes + used;
+                fresh->0.* = seed;
+                break;
+            }
+        }
+        i++;
+    }
+    let total := 0 as ulong;
+    i = 0 as ulong;
+    while i < n {
+        seed = next(seed);
+        let at := 1 as ulong;
+        while at != 0 {
+            let node := nodes + at;
+            total++;
+            let key := node->0.*;
+            if key == seed { break; }
+            at = if seed < key : node->1.* else node->2.*;
+        }
+        i++;
+    }
+    total + used
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

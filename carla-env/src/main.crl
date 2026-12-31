@@ -1,23 +1,73 @@
-..@import("strings");
-..@import("nashj");
-..@import("stdio");
+..@import("hal");
+..@import("./wifi.crl");
+
+extern int lwip_socket     = fn(int domain, int kind, int protocol);
+extern int lwip_setsockopt = fn(int s, int level, int name, byte* value, uint32 size);
+extern int lwip_bind       = fn(int s, byte* address, uint32 size);
+extern int lwip_listen     = fn(int s, int waiting);
+extern int lwip_accept     = fn(int s, byte* address, uint32* size);
+extern int lwip_recv       = fn(int s, byte* to, uint32 room, int flags);
+extern int lwip_send       = fn(int s, byte* from, uint32 count, int flags);
+extern int lwip_close      = fn(int s);
+
+const PORT := 80;
+
+int size_of = fn(c_strz s) { let n := 0; while s[n] != 0 { n++; } return n; }
+void send = fn(int to, c_strz text) { _ = lwip_send(to, text as byte*, size_of(text) as uint32, 0); }
+
+void answer = fn(uart* out, int client, uint32 from) {
+    let limit := .[int; 4] { 3, 0, 0, 0 };
+    _ = lwip_setsockopt(client, 0xFFF, 0x1006, &limit as byte*, 16 as uint32);
+
+    let room := .[byte; 512] {::};
+    let p := &room as byte*;
+    let n := lwip_recv(client, p, 511 as uint32, 0);
+    if n > 0 {
+        let i := 0;
+        while i < n && p[i] != 13 as byte && p[i] != 10 as byte { i++; }
+        p[i] = 0 as byte;
+        out.*.print("request from "); say_address(out, from); out.*.print(": "); out.*.println(p as c_strz);
+        send(client, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 22\r\nConnection: close\r\n\r\nhello world from esp32");
+    }
+
+    _ = lwip_close(client);
+}
 
 @_start
 int main = fn() {
-    let allocator := nashj.start(2048);
-    let space := allocator.alloc(1024);
-    let raw_ptr := space.*.raw();
-
-    let msg := "Hello, world!"::to_string();
-    for let i := 0; i < msg.len() as int; i++ {
-        raw_ptr[i] = msg.as_cstr()[i];
+    hal_start();
+    let out := uart.init(115200 as uint32);
+    out.println(""); out.println("carla http");
+    let net := wifi.init();
+    out.print("radio "); out.println(net.ok());
+    let n := net.scan();
+    out.print("networks "); out.println(n);
+    s
+    for int i = 0; i < n; i++ {
+        if var one, there := net.network(i); there { out.print("  ["); out.print(one.name()); out.print("] "); out.println(one.signal()); }
     }
 
-    let where := 123;
+    while !net.join(WIFI_NAME, WIFI_PASSWORD, 15000 as uint32) { out.print("not joined: "); out.println(net.state()::text()); }
+    out.print("signal "); out.println(net.signal());
 
-    printf("before dump: \"%\"\n", raw_ptr as c_strz);
-    allocator.dump(space);
-    allocator.destroy();
+    let server := lwip_socket(2, 1, 0);
+    let yes := 1;
+    _ = lwip_setsockopt(server, 0xFFF, 4, &yes as byte*, 4 as uint32);
 
-    printf("after dump: \"%\"\n", raw_ptr as c_strz);
+    let here := .[byte; 16] {::};
+    let h := &here as byte*;
+    h[0] = 16 as byte; h[1] = 2 as byte; h[2] = .(PORT >> 8) as byte; h[3] = .(PORT & 255) as byte;
+    let bound := lwip_bind(server, h, 16 as uint32);
+    let listening := lwip_listen(server, 4);
+    if server < 0 || bound != 0 || listening != 0 { out.println("no server"); return 1; }
+    out.print("listening in http://"); say_address(&out, net.address()); out.print(":"); out.println(PORT);
+
+    while true {
+        let who := .[uint32; 4] {::};
+        let w := &who as uint32*;
+        let size := 16 as uint32;
+        let client := lwip_accept(server, w as byte*, &size);
+        if client >= 0 { answer(&out, client, w[1]); } else { delay_ms(100 as uint32); }
+    }
+    0
 }

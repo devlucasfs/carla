@@ -1,3 +1,4 @@
+..@import("numbers");
 const io := @import("stdio");
 
 ulong read_n = fn() {
@@ -12,18 +13,39 @@ ulong read_n = fn() {
     value
 }
 
+ulong bigger = fn(ulong a, ulong b) { if a > b : a else b }
+
+-- One step of a number: the odd number after it, that is X * 3 + 1 and all of its halves at once. One that is
+-- already in 1 gives its place to the next number, and when there are no more of them it waits for the others
+@define TURN(X, STEPS) {
+    if X != 1 {
+        X = X * 3 + 1;
+        let zeros := X.trailing_zeros() as ulong;
+        X = X >> zeros;
+        STEPS += zeros + 1;
+    } else {
+        best = bigger(best, STEPS);
+        if i <= n {
+            STEPS = i.trailing_zeros() as ulong;
+            X = i >> STEPS;
+            i++;
+        } else {
+            if a == 1 && b == 1 && c == 1 { return bigger(best, bigger(a_steps, bigger(b_steps, c_steps))); }
+        }
+    }
+}
+
+-- Three numbers at a time: all that they need is in registers
 ulong solve = fn(ulong n) {
     let best := 0 as ulong;
     let i := 1 as ulong;
-    while i <= n {
-        let x := i;
-        let steps := 0 as ulong;
-        while x != 1 {
-            if x % 2 == 0 { x = x / 2; } else { x = x * 3 + 1; }
-            steps++;
-        }
-        if steps > best { best = steps; }
-        i++;
+    let a := 1 as ulong; let a_steps := 0 as ulong;
+    let b := 1 as ulong; let b_steps := 0 as ulong;
+    let c := 1 as ulong; let c_steps := 0 as ulong;
+    while true {
+        TURN(a, a_steps)
+        TURN(b, b_steps)
+        TURN(c, c_steps)
     }
     best
 }

@@ -1,0 +1,70 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+-- How many times the start of `p` is turned around until a 0 comes first
+ulong flips_of = fn(ulong* p) {
+    let flips := 0 as ulong;
+    let last := p[0];
+    while last != 0 {
+        let low := 0 as ulong;
+        let high := last;
+        while low < high {
+            let t := p[low];
+            p[low] = p[high];
+            p[high] = t;
+            low++;
+            high -= 1;
+        }
+        flips++;
+        last = p[0];
+    }
+    flips
+}
+
+-- Every permutation of 0..n: the sum of the flips, and the most of them
+ulong solve = fn(ulong n) {
+    let now := alloc(n * 8) as ulong*;
+    let turned := alloc(n * 8) as ulong*;
+    let count := alloc(n * 8) as ulong*;
+    let i := 0 as ulong;
+    while i < n { now[i] = i; i++; }
+    let total := 0 as ulong;
+    let most := 0 as ulong;
+    let r := n;
+    while true {
+        while r > 1 { count[r - 1] = r; r -= 1; }
+        i = 0 as ulong;
+        while i < n { turned[i] = now[i]; i++; }
+        let flips := flips_of(turned);
+        total += flips;
+        if flips > most { most = flips; }
+        while true {
+            if r == n { return total * 1000 + most; }
+            let first := now[0];
+            i = 0 as ulong;
+            while i < r { now[i] = now[i + 1]; i++; }
+            now[r] = first;
+            count[r] = count[r] - 1;
+            if count[r] > 0 { break; }
+            r++;
+        }
+    }
+    0 as ulong
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

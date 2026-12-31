@@ -547,7 +547,9 @@ Carla is made of small projects, and each one does one thing.
 
 It compiles to Linux, Windows, macOS and Android, on x86_64 and ARM64, and to AVR and the ESP32. With the optional LLVM backend, also to RISC-V and STM32. `carla build -t wasm64-web` makes a page for the browser, with a WebAssembly backend that needs nothing else.
 
-`carla help` shows every command, and [`benchmarks`](./benchmarks) compares Carla with Go, Rust and Zig in 27 programs.
+A build for this machine (`"auto"`, the default) uses everything that its processor has, such as AVX2 and BMI2, and may not run in an older one. To give the program to others, name the target (`carla build -t x86_64-linux`) or use `carla build --cpu baseline`: it runs in any x86_64, and its vector loops still ask for AVX2 when they run. In a `constexpr`, `avx2` and `bmi2` are 1 when the program is only for processors that have them.
+
+`carla help` shows every command, and [`benchmarks`](./benchmarks) compares Carla with Go, Rust and Zig in 40 programs.
 
 ## License
 

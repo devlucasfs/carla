@@ -1,0 +1,68 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+-- One instruction: what it does, its two registers, and where a jump goes
+using Code = |ulong `id:"op"`, ulong `id:"a"`, ulong `id:"b"`, ulong `id:"to"`|;
+
+void put = fn(Code* code, ulong op, ulong a, ulong b, ulong to) {
+    code->0.* = op;
+    code->1.* = a;
+    code->2.* = b;
+    code->3.* = to;
+}
+
+ulong execute = fn(Code* code, ulong* r) {
+    let at := 0 as ulong;
+    while true {
+        let now := code + at;
+        let a := now->1.*;
+        let b := now->2.*;
+        at++;
+        switch now->0.* {
+            case 0: { return r[a]; }
+            case 1: { r[a] = r[b]; }
+            case 2: { r[a] = r[a] + r[b]; }
+            case 3: { r[a] = r[a] * r[b]; }
+            case 4: { r[a] = r[a] ^ r[b]; }
+            case 5: { r[a] = r[a] >> .(r[b] & 63); }
+            default: { if r[a] < r[b] { at = now->3.*; } }
+        }
+    }
+    0 as ulong
+}
+
+-- do { x = x * 31 + i; x ^= x >> 13; i++; } while i < n
+ulong solve = fn(ulong n) {
+    let code := alloc(8 * @sizeof(Code) as ulong) as Code*;
+    put(code, 3, 2, 4, 0);
+    put(code + 1, 2, 2, 0, 0);
+    put(code + 2, 1, 5, 2, 0);
+    put(code + 3, 5, 5, 6, 0);
+    put(code + 4, 4, 2, 5, 0);
+    put(code + 5, 2, 0, 3, 0);
+    put(code + 6, 6, 0, 1, 0);
+    put(code + 7, 0, 2, 0, 0);
+    let r := alloc(64) as ulong*;
+    r[1] = n;
+    r[3] = 1 as ulong;
+    r[4] = 31 as ulong;
+    r[6] = 13 as ulong;
+    execute(code, r)
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

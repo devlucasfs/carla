@@ -1,0 +1,50 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+-- A matrix of n x n as a lower one times an upper one, both in its place: the sum of the diagonal
+long solve = fn(ulong n) {
+    let a := alloc(n * n * 8) as float64*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < n * n { seed = next(seed); a[i] = .(.(seed >> 16) % 1000) as float64 / 1000.0; i++; }
+    i = 0 as ulong;
+    while i < n { a[i * n + i] = a[i * n + i] + n as float64; i++; }
+    let k := 0 as ulong;
+    while k < n {
+        let top := a + k * n;
+        let pivot := top[k];
+        i = k + 1;
+        while i < n {
+            let row := a + i * n;
+            let times := row[k] / pivot;
+            row[k] = times;
+            let j := k + 1;
+            while j < n { row[j] = row[j] - times * top[j]; j++; }
+            i++;
+        }
+        k++;
+    }
+    let total := 0.0;
+    i = 0 as ulong;
+    while i < n { total += a[i * n + i]; i++; }
+    .(total * 1e6) as long
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

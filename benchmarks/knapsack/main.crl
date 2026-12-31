@@ -12,24 +12,53 @@ ulong read_n = fn() {
     value
 }
 
-ulong solve = fn(ulong n) {
-    let best := alloc(.(n + 1) * 8) as ulong*;
-    let seed := 42 as ulong;
-    let item := 0 as ulong;
-    while item < 200 {
-        seed = .(seed * 1103515245 + 12345) % 2147483648;
-        let weight := .(seed >> 16) % 100 + 1;
-        seed = .(seed * 1103515245 + 12345) % 2147483648;
-        let value := .(seed >> 16) % 1000;
-        let c := n;
-        while c >= weight {
-            let candidate := best[c - weight] + value;
-            if candidate > best[c] {
-                best[c] = candidate;
-            }
-            c -= 1;
+const BLOCK := 16384 as ulong;
+
+void item = fn(ulong* best, ulong from, ulong to, ulong weight, ulong value) {
+    let low := if from > weight : from else weight;
+    let c := to;
+    while c > low {
+        c -= 1;
+        let candidate := best[c - weight] + value;
+        if candidate > best[c] {
+            best[c] = candidate;
         }
-        item++;
+    }
+}
+
+ulong smaller = fn(ulong a, ulong b) { if a < b : a else b }
+
+-- The array in parts that fit in the cache, from the highest: 20 items go through each one. An item only reads
+-- what is up to 100 places below, so in each part it starts a bit lower than the one before
+ulong solve = fn(ulong n) {
+    let size := n + 1;
+    let best := alloc(size * 8) as ulong*;
+    let weights := alloc(1600) as ulong*;
+    let values := alloc(1600) as ulong*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < 200 {
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        weights[i] = .(seed >> 16) % 100 + 1;
+        seed = .(seed * 1103515245 + 12345) % 2147483648;
+        values[i] = .(seed >> 16) % 1000;
+        i++;
+    }
+    let group := 0 as ulong;
+    while group < 200 {
+        let top := size;
+        while top > 0 {
+            let start := if top > BLOCK : top - BLOCK else 0 as ulong;
+            let k := 0 as ulong;
+            while k < 20 {
+                let from := if start == 0 : 0 as ulong else smaller(start + 100 * k, size);
+                let to := if top == size : size else smaller(top + 100 * k, size);
+                item(best, from, to, weights[group + k], values[group + k]);
+                k++;
+            }
+            top = start;
+        }
+        group += 20;
     }
     best[n]
 }

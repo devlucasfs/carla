@@ -65,21 +65,29 @@ void fill = fn(float64* b) {
     b[34] = 0.0020336868699246304;
 }
 
--- The places don't change until the end of a step, so the ten roots are made at the same time
-void advance = fn(float64* b, float64* d, float64* r, float64 dt) {
+-- The places don't change until the end of a step: how far each pair is, once, and then the ten roots at the same time.
+-- `dx`, `dy`, `dz`, `d` and `r` have a place for each pair: 10, and 2 that are only there to be 12
+void advance = fn(float64* b, float64* dx, float64* dy, float64* dz, float64* d, float64* r, float64 dt) {
     let pair := 0 as ulong;
     let i := 0 as ulong;
-    while i < 35 {
+    while i < 28 {
+        let x := b[i];
+        let y := b[i + 1];
+        let z := b[i + 2];
         let j := i + 7;
         while j < 35 {
-            let dx := b[i] - b[j];
-            let dy := b[i + 1] - b[j + 1];
-            let dz := b[i + 2] - b[j + 2];
-            d[pair] = dx * dx + dy * dy + dz * dz;
+            dx[pair] = x - b[j];
+            dy[pair] = y - b[j + 1];
+            dz[pair] = z - b[j + 2];
             pair++;
             j += 7;
         }
         i += 7;
+    }
+    pair = 0;
+    while pair < 12 {
+        d[pair] = dx[pair] * dx[pair] + dy[pair] * dy[pair] + dz[pair] * dz[pair];
+        pair++;
     }
     pair = 0;
     while pair < 12 {
@@ -89,23 +97,27 @@ void advance = fn(float64* b, float64* d, float64* r, float64 dt) {
     }
     pair = 0;
     i = 0;
-    while i < 35 {
+    while i < 28 {
+        let mass := b[i + 6];
+        let vx := b[i + 3];
+        let vy := b[i + 4];
+        let vz := b[i + 5];
         let j := i + 7;
         while j < 35 {
-            let dx := b[i] - b[j];
-            let dy := b[i + 1] - b[j + 1];
-            let dz := b[i + 2] - b[j + 2];
-            let mi := b[i + 6] * r[pair];
+            let mi := mass * r[pair];
             let mj := b[j + 6] * r[pair];
-            b[i + 3] = b[i + 3] - dx * mj;
-            b[i + 4] = b[i + 4] - dy * mj;
-            b[i + 5] = b[i + 5] - dz * mj;
-            b[j + 3] = b[j + 3] + dx * mi;
-            b[j + 4] = b[j + 4] + dy * mi;
-            b[j + 5] = b[j + 5] + dz * mi;
+            vx -= dx[pair] * mj;
+            vy -= dy[pair] * mj;
+            vz -= dz[pair] * mj;
+            b[j + 3] = b[j + 3] + dx[pair] * mi;
+            b[j + 4] = b[j + 4] + dy[pair] * mi;
+            b[j + 5] = b[j + 5] + dz[pair] * mi;
             pair++;
             j += 7;
         }
+        b[i + 3] = vx;
+        b[i + 4] = vy;
+        b[i + 5] = vz;
         i += 7;
     }
     i = 0;
@@ -141,13 +153,16 @@ float64 energy = fn(float64* b) {
 long solve = fn(ulong n) {
     let b := alloc(280) as float64*;
     fill(b);
-    let d := alloc(96) as float64*;         -- of each pair: 10, and 2 that are only there to be 12
+    let dx := alloc(96) as float64*;
+    let dy := alloc(96) as float64*;
+    let dz := alloc(96) as float64*;
+    let d := alloc(96) as float64*;
     let r := alloc(96) as float64*;
-    d[10] = 1.0;
-    d[11] = 1.0;
+    dx[10] = 1.0;
+    dx[11] = 1.0;
     let step := 0 as ulong;
     while step < n {
-        advance(b, d, r, 0.01);
+        advance(b, dx, dy, dz, d, r, 0.01);
         step++;
     }
     .(energy(b) * 1e15) as long

@@ -382,6 +382,29 @@ fn parse_libs_arg(s: &str) -> Result<Vec<Lib>, String> {
         .collect()
 }
 
+/// Is the program for the processor of this machine, and not for all the ones of its architecture?
+/// `auto` is, as it is the machine that builds; a target written by its name is for others too.
+fn is_native(cpu: Option<&str>, build: &Build, arch: &str) -> Result<bool, String> {
+    let possible = arch == "x86_64" && cfg!(target_arch = "x86_64");
+    match cpu {
+        None => Ok(possible && matches!(build, Build::Auto)),
+        Some("baseline") => Ok(false),
+        Some("native") if possible => Ok(true),
+        Some("native") => Err(format!("`--cpu native` is only for x86_64, in a machine that is one too, and not for `{arch}`.")),
+        Some(other) => Err(format!("Unknown cpu: `{other}`. It can be `native` or `baseline`.")),
+    }
+}
+
+/// The instructions that a program can ask for in a `constexpr`: 1 when its processor is known to have them.
+pub fn cpu_features(native: bool) -> (u8, u8) {
+    #[cfg(target_arch = "x86_64")]
+    if native {
+        return (std::is_x86_feature_detected!("avx2") as u8, std::is_x86_feature_detected!("bmi2") as u8);
+    }
+    let _ = native;
+    (0, 0)
+}
+
 pub fn build_patterns(eva: &Eva) -> Result<Vec<ArtifactBuild>, String> {
     let EvaValue::List(artifacts) = eva.get("target", "artifacts") else {
         return Err("The `artifacts` field in target.eva must be a list.".into());
@@ -435,6 +458,7 @@ command_fn!(build(args) {
     entry:         String = "main",
     libs:          String = "libs",
     output_format: String = "output-format",
+    cpu:           String = "cpu",
     @bool morgana_bypass  = "mw",
 } => {
     let Ok(current_dir) = env::current_dir() else {
@@ -514,7 +538,7 @@ command_fn!(build(args) {
 
     if let Some(target) = target {
         for artifact in &mut artifacts {
-            artifact.target = pattern_from_string(target.clone());
+            artifact.target = parse_target(target.clone());
         }
     }
 
@@ -631,6 +655,14 @@ command_fn!(build(args) {
                 (format!("{arch}-{os}"), format!("{arch}-{os}"))
             }
         };
+        let native = match is_native(cpu.as_deref(), build, extensor.split('-').next().unwrap_or("")) {
+            Ok(native) => native,
+            Err(e) => {
+                CompilerOutputs::fatal(e);
+                unreachable!()
+            }
+        };
+        let (avx2, bmi2) = cpu_features(native);
         let wide = (has_wide && charsert::int_limit(&extensor) >= 2048) as u8;
 
         // Runa: `arch` is the extensor's (llvm), `larch` the machine of llvm (on a core or a chip, the
@@ -639,7 +671,7 @@ command_fn!(build(args) {
             _ if is_llvm => {
                 let libc = if larch.os == "linux" && use_libc { "gnu" } else { "none" };
                 Runa::starts(format!(
-                    "local arch, os, libc, larch, chip, floats, wide, pretty = 'llvm', '{}', '{libc}', '{}', '{}', {floats}, {wide}, {pretty}",
+                    "local arch, os, libc, larch, chip, floats, wide, pretty, avx2, bmi2 = 'llvm', '{}', '{libc}', '{}', '{}', {floats}, {wide}, {pretty}, {avx2}, {bmi2}",
                     larch.os, larch.arch, larch.chip.clone().unwrap_or_default()
                 ));
             }
@@ -648,7 +680,7 @@ command_fn!(build(args) {
                 let BuildPattern { arch, os } = x;
 
                 Runa::starts(format!(
-                    "local arch, os, libc, larch, chip, floats, wide, pretty = '{arch}', '{}', '{0}', '', '{}', {floats}, {wide}, {pretty}",
+                    "local arch, os, libc, larch, chip, floats, wide, pretty, avx2, bmi2 = '{arch}', '{}', '{0}', '', '{}', {floats}, {wide}, {pretty}, {avx2}, {bmi2}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
@@ -662,7 +694,7 @@ command_fn!(build(args) {
                 let (arch, os) = sys::get(build);
 
                 Runa::starts(format!(
-                    "local arch, os, larch, chip, floats, wide, pretty = '{arch}', '{}', '', '', {floats}, {wide}, {pretty}",
+                    "local arch, os, larch, chip, floats, wide, pretty, avx2, bmi2 = '{arch}', '{}', '', '', {floats}, {wide}, {pretty}, {avx2}, {bmi2}",
                     if os.is_empty() {
                         String::from("none")
                     } else {
@@ -725,6 +757,8 @@ command_fn!(build(args) {
         // llvm: `;`-separated keys (llvm/asmgen.hpp, `extra_key`); the others: the board.
         let extra = if is_llvm {
             format!("libc={}", if use_libc { "auto" } else { "off" })
+        } else if native {
+            "cpu=native".into()
         } else if let Some(m) = &mcu {
             m.clone()
         } else if build_target.components().any(|c| c.as_os_str().to_string_lossy().starts_with("avr_")) {
@@ -947,6 +981,7 @@ pub const BUILD: Command = command! {
         Evaluated("target", "t") => "Output architecture/os",
         Evaluated("output-format", "o") => "Output formats, comma separated (overrides target.eva)",
         Evaluated("libs", "l") => "Libs as <kind>:<name>, comma separated (overrides target.eva)",
+        Evaluated("cpu", "c") => "native: all that this processor has. baseline: runs in any x86_64",
     },
     function: build,
 };

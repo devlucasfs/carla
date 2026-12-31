@@ -1,0 +1,65 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+-- Two sorted parts of `from`, start..middle and middle..end, in order in `to`
+void merge = fn(ulong* from, ulong* to, ulong start, ulong middle, ulong end) {
+    let left := start;
+    let right := middle;
+    let k := start;
+    while left < middle && right < end {
+        let a := from[left];
+        let b := from[right];
+        let second := if b < a : 1 as ulong else 0 as ulong;      -- a choice, not a jump: nobody can guess which one it is
+        to[k] = if b < a : b else a;
+        right += second;
+        left += 1 - second;
+        k++;
+    }
+    while left < middle { to[k] = from[left]; left++; k++; }
+    while right < end { to[k] = from[right]; right++; k++; }
+}
+
+ulong lesser = fn(ulong a, ulong b) { if a < b : a else b }
+
+ulong solve = fn(ulong n) {
+    let a := alloc(n * 8) as ulong*;
+    let b := alloc(n * 8) as ulong*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < n { seed = next(seed); a[i] = seed; i++; }
+    let width := 1 as ulong;
+    while width < n {
+        i = 0 as ulong;
+        while i < n {
+            merge(a, b, i, lesser(i + width, n), lesser(i + width * 2, n));
+            i += width * 2;
+        }
+        let t := a;
+        a = b;
+        b = t;
+        width = width * 2;
+    }
+    let h := 0 as ulong;
+    i = 0 as ulong;
+    while i < n { h = .(h * 31 + a[i]) % 1000000007; i++; }
+    h
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

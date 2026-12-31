@@ -1,0 +1,62 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+-- The one that speaks for the group of x. Each one that it goes through moves up
+ulong find = fn(uint32* parent, ulong x) {
+    let at := x;
+    let up := parent[at] as ulong;
+    while up != at {
+        let higher := parent[up];
+        parent[at] = higher;
+        at = higher as ulong;
+        up = parent[at] as ulong;
+    }
+    at
+}
+
+-- n pairs among n: how many groups are left
+ulong solve = fn(ulong n) {
+    let parent := alloc(n * 4) as uint32*;
+    let size := alloc(n * 4) as uint32*;
+    let i := 0 as ulong;
+    while i < n { parent[i] = i as uint32; size[i] = 1 as uint32; i++; }
+    let seed := 42 as ulong;
+    let groups := n;
+    let biggest := 1 as uint32;
+    i = 0 as ulong;
+    while i < n {
+        seed = next(seed);
+        let a := find(parent, .(seed >> 4) % n);
+        seed = next(seed);
+        let b := find(parent, .(seed >> 4) % n);
+        if a != b {
+            if size[a] < size[b] { let t := a; a = b; b = t; }
+            parent[b] = a as uint32;
+            let both := size[a] + size[b];
+            size[a] = both;
+            if both > biggest { biggest = both; }
+            groups -= 1;
+        }
+        i++;
+    }
+    groups * 10 + .(biggest as ulong) % 10
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

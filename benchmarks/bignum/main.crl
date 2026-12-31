@@ -1,0 +1,43 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+-- n!, with 9 digits in each place
+ulong solve = fn(ulong n) {
+    let digits := alloc(.(n + 8) * 8) as ulong*;
+    digits[0] = 1 as ulong;
+    let used := 1 as ulong;
+    let x := 2 as ulong;
+    while x <= n {
+        let carry := 0 as ulong;
+        let i := 0 as ulong;
+        while i < used {
+            let value := digits[i] * x + carry;
+            carry = value / 1000000000;
+            digits[i] = value % 1000000000;
+            i++;
+        }
+        if carry > 0 { digits[used] = carry; used++; }
+        x++;
+    }
+    let h := used;
+    let i := 0 as ulong;
+    while i < used { h = .(h * 31 + digits[i]) % 1000000007; i++; }
+    h
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

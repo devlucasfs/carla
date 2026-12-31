@@ -1,0 +1,89 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+const PRIME := 998244353;
+
+ulong power = fn(ulong base, ulong exponent) {
+    let result := 1 as ulong;
+    let b := base;
+    let e := exponent;
+    while e > 0 {
+        if .(e & 1) == 1 { result = result * b % PRIME; }
+        b = b * b % PRIME;
+        e = e >> 1;
+    }
+    result
+}
+
+-- The Fourier transform with whole numbers: the product of two polynomials comes from it
+void transform = fn(ulong* a, ulong* roots, ulong size, ulong root) {
+    let i := 1 as ulong;
+    let j := 0 as ulong;
+    while i < size {
+        let bit := size >> 1;
+        while .(j & bit) != 0 { j = j ^ bit; bit = bit >> 1; }
+        j = j ^ bit;
+        if i < j { let t := a[i]; a[i] = a[j]; a[j] = t; }
+        i++;
+    }
+    let width := 1 as ulong;
+    while width < size {
+        let step := power(root, size / .(width * 2));
+        roots[0] = 1 as ulong;
+        i = 1 as ulong;
+        while i < width { roots[i] = roots[i - 1] * step % PRIME; i++; }
+        let start := 0 as ulong;
+        while start < size {
+            let low := a + start;
+            let high := low + width;
+            i = 0 as ulong;
+            while i < width {
+                let x := low[i];
+                let y := high[i] * roots[i] % PRIME;
+                low[i] = if x + y >= PRIME : x + y - PRIME else x + y;
+                high[i] = if x >= y : x - y else x + PRIME - y;
+                i++;
+            }
+            start += width * 2;
+        }
+        width = width * 2;
+    }
+}
+
+-- The square of a polynomial with 2^(n - 1) terms
+ulong solve = fn(ulong n) {
+    let size := .(1 as ulong) << n;
+    let a := alloc(size * 8) as ulong*;
+    let roots := alloc(size * 8) as ulong*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < size / 2 { seed = next(seed); a[i] = seed % PRIME; i++; }
+    let root := power(3, .(PRIME as ulong - 1) / size);
+    transform(a, roots, size, root);
+    i = 0 as ulong;
+    while i < size { a[i] = a[i] * a[i] % PRIME; i++; }
+    transform(a, roots, size, power(root, PRIME as ulong - 2));
+    let h := 0 as ulong;
+    i = 0 as ulong;
+    while i < size { h = .(h * 31 + a[i]) % 1000000007; i++; }
+    h
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

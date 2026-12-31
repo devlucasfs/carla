@@ -15,6 +15,9 @@ constexpr: "core/constexpr.lua"
 ' Use "auto" to automatically detect the operating system and architecture
 ' of the machine currently running the compiler, and build for that target.
 ' This is useful when you simply want a native build for your current system.
+' It uses everything that this processor has, and may not run in an older
+' one. For a program that runs in any of them, write the target by its name,
+' or add `cpu: "baseline"` here.
 '
 ' You can specify multiple targets to cross-compile the same codebase
 ' for different platforms in a single build.

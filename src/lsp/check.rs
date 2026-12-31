@@ -166,7 +166,7 @@ fn target(root: &str, files: &Files, syms: &mut Symbols) {
     let wide = files.has_wide() && charsert::int_limit(&extensor) >= 2048;
     let os = if os.is_empty() { "none".to_string() } else { os.to_string() };
     Runa::starts(format!(
-        "local arch, os, larch, chip, floats, wide, pretty = '{arch}', '{os}', '', '{chip}', {}, {}, {}",
+        "local arch, os, larch, chip, floats, wide, pretty, avx2, bmi2 = '{arch}', '{os}', '', '{chip}', {}, {}, {}, 0, 0",
         files.has_floats() as u8, wide as u8, files.has_pretty() as u8,
     ));
 

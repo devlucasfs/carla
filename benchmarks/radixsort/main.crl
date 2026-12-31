@@ -1,0 +1,66 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+ulong solve = fn(ulong n) {
+    let a := alloc(n * 8) as ulong*;
+    let b := alloc(n * 8) as ulong*;
+    let places := alloc(256 * 8) as ulong*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < n { seed = next(seed); a[i] = seed; i++; }
+    let shift := 0 as ulong;
+    while shift < 32 {
+        i = 0 as ulong;
+        while i < 256 { places[i] = 0 as ulong; i++; }
+        i = 0 as ulong;
+        while i < n {
+            let digit := .(a[i] >> shift) & 255;
+            places[digit] = places[digit] + 1;
+            i++;
+        }
+        let sum := 0 as ulong;
+        i = 0 as ulong;
+        while i < 256 {
+            let many := places[i];
+            places[i] = sum;
+            sum += many;
+            i++;
+        }
+        i = 0 as ulong;
+        while i < n {
+            let x := a[i];
+            let digit := .(x >> shift) & 255;
+            let to := places[digit];
+            b[to] = x;
+            places[digit] = to + 1;
+            i++;
+        }
+        let t := a;
+        a = b;
+        b = t;
+        shift += 8;
+    }
+    let h := 0 as ulong;
+    i = 0 as ulong;
+    while i < n { h = .(h * 31 + a[i]) % 1000000007; i++; }
+    h
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

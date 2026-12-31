@@ -17,20 +17,21 @@ CARLA = os.path.abspath(os.environ["CARLA"]) if "CARLA" in os.environ else "carl
 # name -> (n, small n)
 BENCHES = {
     # calls and recursion
-    "fib": (40, 20), "ackermann": (11, 3), "tak": (11, 2), "nqueens": (14, 6),
+    "fib": (40, 20), "ackermann": (11, 3), "tak": (11, 2), "nqueens": (14, 6), "fannkuch": (10, 5), "vm": (20_000_000, 100),
     # arithmetic
-    "collatz": (2_000_000, 1000), "gcd": (2500, 50), "primes": (2_000_000, 1000), "modpow": (1_000_000, 100),
+    "collatz": (2_000_000, 1000), "gcd": (2500, 50), "primes": (2_000_000, 1000), "modpow": (1_000_000, 100), "bignum": (12_000, 50), "ntt": (20, 6),
     # bytes
-    "fnv": (300, 1), "crc32": (200, 1), "strsearch": (40, 1), "life": (300, 2),
+    "fnv": (300, 1), "crc32": (200, 1), "strsearch": (40, 1), "life": (300, 2), "base64": (200, 1), "lz": (40, 1),
     # sorting and searching
     "insertion": (40_000, 200), "quicksort": (4_000_000, 1000), "heapsort": (2_000_000, 1000), "bsearch": (1_000_000, 1000),
+    "mergesort": (2_000_000, 1000), "radixsort": (5_000_000, 1000), "bst": (200_000, 1000),
     # arrays
     "sieve": (50_000_000, 1000), "sum": (500_000, 100), "matmul": (400, 20), "floyd": (500, 20),
     "knapsack": (1_000_000, 500), "lcs": (12_000, 100),
     # floating point
-    "nbody": (200_000, 100), "mandelbrot": (1000, 50), "spectral": (1500, 50),
+    "nbody": (200_000, 100), "mandelbrot": (1000, 50), "spectral": (1500, 50), "jacobi": (1000, 50), "lu": (700, 20),
     # memory with no pattern
-    "chase": (10_000_000, 1000), "hashtable": (10_000_000, 1000),
+    "chase": (10_000_000, 1000), "hashtable": (10_000_000, 1000), "bfs": (2000, 20), "unionfind": (1_500_000, 1000),
 }
 LANGS = {"Carla": ("crl", CARLA), "Go": ("go", "go"), "Rust": ("rs", "rustc"), "Zig": ("zig", "zig")}
 

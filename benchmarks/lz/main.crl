@@ -1,0 +1,80 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+ulong four_at = fn(ubyte* text) {
+    .(text[0] as ulong) | .(.(text[1] as ulong) << 8) | .(.(text[2] as ulong) << 16) | .(.(text[3] as ulong) << 24)
+}
+
+-- What a compressor does: for each place, the last one that began with the same 4 bytes, and how much of it repeats
+ulong squeeze = fn(ubyte* text, ulong size, uint32* last) {
+    let h := 0 as ulong;
+    let i := 0 as ulong;
+    while i + 4 <= size {
+        let four := four_at(text + i);
+        let slot := .(.(four * 2654435761) >> 16) & 65535;
+        let before := last[slot] as ulong;
+        last[slot] = .(i + 1) as uint32;
+        let length := 0 as ulong;
+        if before > 0 {
+            let start := before - 1;
+            while i + length < size && text[start + length] == text[i + length] { length++; }
+        }
+        if length >= 4 {
+            h = .(h * 31 + length * 65536 + i - before) % 1000000007;
+            i += length;
+        } else {
+            h = .(h * 31 + .(text[i] as ulong)) % 1000000007;
+            i++;
+        }
+    }
+    h
+}
+
+-- 1 MB made of 256 words, n times
+ulong solve = fn(ulong n) {
+    let size := 1048576 as ulong;
+    let text := alloc(size) as ubyte*;
+    let last := alloc(65536 * 4) as uint32*;
+    let seed := 42 as ulong;
+    let i := 0 as ulong;
+    while i < size {
+        seed = next(seed);
+        let word := .(seed >> 16) & 255;
+        let k := 0 as ulong;
+        while k < 3 + word % 6 && i < size {
+            text[i] = .(97 + .(word * 7 + k * k * 5) % 26) as ubyte;
+            i++;
+            k++;
+        }
+        if i < size { text[i] = 32 as ubyte; i++; }
+    }
+    let total := 0 as ulong;
+    let turn := 0 as ulong;
+    while turn < n {
+        text[turn * 100] = 33 as ubyte;
+        i = 0 as ulong;
+        while i < 65536 { last[i] = 0 as uint32; i++; }
+        total += squeeze(text, size, last);
+        turn++;
+    }
+    total
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

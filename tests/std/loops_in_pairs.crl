@@ -1,0 +1,60 @@
+-- A loop with another one inside, that each turn leaves at its own time: Morgana does eight turns at the same time, then
+-- four, and then one by one. Every length has to give the same, also with steps, with `<=`, and when it writes what it reads
+const io := @import("stdio");
+
+ulong gcd = fn(ulong first, ulong second) {
+    let a := first; let b := second;
+    while b != 0 { let rest := a % b; a = b; b = rest; }
+    a
+}
+ulong gcds = fn(ulong x, ulong from, ulong to) { let total := 0 as ulong; let j := from; while j < to { total += gcd(x, j); j++; } total }
+ulong gcds_until = fn(ulong x, ulong from, ulong last) { let total := 0 as ulong; let j := from; while j <= last { total += gcd(x, j); j += 3; } total }
+
+float64 root = fn(float64 x) {
+    let r := x;
+    if x < 1.0 { r = 1.0; }
+    while true { let next := 0.5 * .(r + x / r); if next >= r { break; } r = next; }
+    r
+}
+void roots = fn(float64* from, float64* to, ulong n) { let i := 0 as ulong; while i < n { to[i] = root(from[i]); i++; } }
+
+ulong digest = fn(float64* a, ulong n) {
+    let h := 7 as ulong; let i := 0 as ulong;
+    while i < n { h = .(h * 31 + .(a[i] * 1000000.0) as ulong) % 1000000007; i++; }
+    h
+}
+
+@_start
+int main = fn() {
+    -- every length from 0 to 40, from several places
+    let h := 0 as ulong; let n := 0 as ulong;
+    while n <= 40 {
+        h = .(h * 31 + gcds(360, 1, 1 + n)) % 1000000007;
+        h = .(h * 31 + gcds(1001, 7, 7 + n)) % 1000000007;
+        h = .(h * 31 + gcds(17711, 28650, 28650 + n)) % 1000000007;       -- some of them take many turns inside
+        h = .(h * 31 + gcds_until(720720, 5, 5 + n)) % 1000000007;
+        h = .(h * 31 + gcds(0, 0, n)) % 1000000007;
+        n++;
+    }
+    io.printf("% % %\n", h, gcds(4181, 0, 5000), gcds_until(9699690, 1, 20000));
+
+    -- numbers that don't fit in what the lanes can do: around 2^26, and over 2^52
+    io.printf("% % %\n", gcds(1073741824, 67108800, 67108930), gcds(9007199254740993, 1, 100), gcds(12345678901234567, 9007199254740900, 9007199254741000));
+
+    -- in another array, in the same one, and in the same one some places ahead or behind
+    let a := alloc(800) as float64*; let b := alloc(800) as float64*;
+    n = 0 as ulong; h = 0 as ulong;
+    while n <= 40 {
+        let i := 0 as ulong;
+        while i < 100 { let times := if i % 5 == 0 : 1000.0 else 0.37; a[i] = .(.(.(i * 7919) % 1000 + 1) as float64) * times; b[i] = 0.0; i++; }
+        roots(a, b, n); h = .(h * 31 + digest(b, 60)) % 1000000007;
+        roots(a, a, n); h = .(h * 31 + digest(a, 60)) % 1000000007;
+        @for ahead in (1, 2, 3, 4, 5, 7, 8, 9) {
+            roots(a, a + $ahead, n); h = .(h * 31 + digest(a, 60)) % 1000000007;
+            roots(a + $ahead, a, n); h = .(h * 31 + digest(a, 60)) % 1000000007;
+        }
+        n++;
+    }
+    io.printf("%\n", h);
+    0
+}

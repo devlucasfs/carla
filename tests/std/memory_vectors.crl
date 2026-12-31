@@ -1,0 +1,39 @@
+-- The searches, the copies and the comparisons of `mem`, with any size and any place, against plain loops
+..@import("mem"); ..@import("memory");
+const io := @import("stdio");
+
+uint64 roll = fn(uint64* s) { s.* = s.* ^ .(s.* << 13); s.* = s.* ^ .(s.* >> 7); s.* = s.* ^ .(s.* << 17); s.* }
+int bad = fn(int turns) {
+    let page := alloc(8192); let copy := alloc(8192); let s := 88172645463325252 as uint64; let wrong := 0; let t := 0;
+    while t < turns {
+        let off := .(roll(&s) % 70) as int; let n := .(roll(&s) % 700) as int; let a := page + off; let b := copy + .(roll(&s) % 70) as int; let i := 0; let few := roll(&s) % 40 + 2;
+        while i < n { a[i] = .(roll(&s) % few) as byte; i++; }
+        let v := .(roll(&s) % 60) as byte; let k := 0; while k < n && a[k] != v { k++; }
+        if mem_index(a, v, n) as int != k { wrong++; }
+        let set := alloc(@sizeof(byte_set)) as byte_set*; let lo := .(roll(&s) % 50 + 1) as uint8; set.*.start(lo, lo + 1); set.*.range(2, 41, 44);
+        k = 0; while k < n && !set.*.has(a[k] as uint8) { k++; }
+        if mem_index_set(a, set, n) as int != k { wrong++; }
+        dump(set as byte*);
+        let w := .(roll(&s) % 6 + 1) as int;
+        if n > w {
+            let from := .(roll(&s) % .(n - w) as uint64) as int; let what := a + from; k = 0;
+            while true { let j := 0; while j < w && a[k + j] == what[j] { j++; } if j == w { break; } k++; }
+            if mem_find(a, n, what, w) as int != k { wrong++; }
+        }
+        let guard := b[n]; mem_copy(b, a, n); i = 0; while i < n { if a[i] != b[i] { wrong++; } i++; } if b[n] != guard { wrong++; }
+        if !mem_same(a, b, n) { wrong++; }
+        if n > 0 { let at := .(roll(&s) % n as uint64) as int; b[at] = b[at] + 1; if mem_same(a, b, n) { wrong++; } }
+        -- what goes to a place that has some of itself
+        let by := .(roll(&s) % 40) as int; mem_copy(b, a, n); mem_move(b + by, b, n); i = 0; while i < n { if b[by + i] != a[i] { wrong++; } i++; }
+        mem_copy(b, a, n); mem_move(b, b + by, n); i = 0; while i + by < n { if b[i] != a[by + i] { wrong++; } i++; }
+        guard = b[n]; mem_fill(b, v, n); i = 0; while i < n { if b[i] != v { wrong++; } i++; } if b[n] != guard { wrong++; }
+        t++;
+    }
+    wrong
+}
+
+@_start
+int main = fn() {
+    io.printf("wrong: %\n", bad(20000));
+    0
+}

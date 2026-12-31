@@ -1,0 +1,60 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+ulong next = fn(ulong seed) { .(seed * 1103515245 + 12345) % 2147483648 }
+
+-- A maze of n x n with a wall around it, 1 in each 5 places closed: the sum of the distances from the corner
+ulong solve = fn(ulong n) {
+    let width := n + 2;
+    let size := width * width;
+    let far := alloc(size * 4) as uint32*;          -- 0 is a wall, 1 nobody was there, and then the distance + 2
+    let queue := alloc(size * 4) as uint32*;
+    let seed := 42 as ulong;
+    let y := 1 as ulong;
+    while y <= n {
+        let x := 1 as ulong;
+        while x <= n {
+            seed = next(seed);
+            far[y * width + x] = if .(seed >> 16) % 5 == 0 : 0 as uint32 else 1 as uint32;
+            x++;
+        }
+        y++;
+    }
+    let start := width + 1;
+    far[start] = 2 as uint32;
+    queue[0] = start as uint32;
+    let head := 0 as ulong;
+    let tail := 1 as ulong;
+    let total := 0 as ulong;
+    while head < tail {
+        let at := queue[head] as ulong;
+        head++;
+        let away := far[at];
+        total += .(away as ulong) - 2;
+        @for to in (at - width, at - 1, at + 1, at + width) {
+            if far[$to] == 1 {
+                far[$to] = away + 1;
+                queue[tail] = .($to) as uint32;
+                tail++;
+            }
+        }
+    }
+    total * 10 + tail % 10
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

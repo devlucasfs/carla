@@ -1,0 +1,34 @@
+-- A method gets the address of its value. In the caller it can be in a register, and what a method changes, what it read
+-- before a change, and an address that goes somewhere else still have to be right
+..@import("numbers");
+const io := @import("stdio");
+
+extend ulong {
+    void add = fn(self, ulong by) { self.* += by; }
+    ulong twice = fn(self) { let was := self.*; self.* = was * 2; was }
+    ulong* place = fn(self) { self }
+    void swap_with = fn(self, ulong* other) { let mine := self.*; self.* = other.*; other.* = mine; }
+}
+extend float64 { void half_of = fn(self) { self.* = self.* / 2.0; } float64 squared = fn(self) { self.* * self.* } }
+extend int8 { int8 next = fn(self) { self.* += 1; self.* } }
+
+ulong loop = fn(ulong n) {
+    let x := n; let total := 0 as ulong; let i := 0;
+    while i < 50 { let was := x.twice(); x.add(was % 7); total += was ^ x; if x > 1000000 { x = x % 1000 + 1; } total += .(x.trailing_zeros() as ulong) * 3; i++; }
+    total
+}
+ulong kept = fn(ulong n) { let x := n; let at := x.place(); x.add(5); at.* += 1; x.add(at.*); x }
+ulong both = fn(ulong n) { let a := n; let b := n + 9; a.swap_with(&b); a.add(1); b.swap_with(&a); a * 1000 + b }
+ulong same = fn(ulong n) { let a := n; a.swap_with(&a); a.twice() + a }
+int8 wraps = fn() { let x := 126 as int8; let first := x.next(); let second := x.next(); if first == 127 { second } else { 0 as int8 } }
+
+@_start
+int main = fn() {
+    io.printf("% % % %\n", loop(3), kept(10), both(7), same(21));
+    let f := 10.0; let before := f.squared(); f.half_of(); io.printf("% % %\n", before, f.squared(), wraps());
+    @for t in (uint8, uint16, uint32, uint64, int8, int16, int32, int64) {
+        { let zero := 0 as $t; let six := 96 as $t; let one := 1 as $t; io.printf("% % % % % % ", zero.trailing_zeros(), six.trailing_zeros(), six.count_ones(), six.leading_zeros(), zero.leading_zeros(), one.trailing_zeros()); }
+    }
+    let top := 0x8000000000000000 as uint64; let low := -128 as int8; io.printf("\n% % % %\n", top.trailing_zeros(), top.leading_zeros(), low.trailing_zeros(), low.count_ones());
+    0
+}

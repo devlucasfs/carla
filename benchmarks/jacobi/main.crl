@@ -1,0 +1,51 @@
+const io := @import("stdio");
+
+ulong read_n = fn() {
+    let text := alloc(64);
+    let size := io.read_until(text, 64, 10);
+    let value := 0 as ulong;
+    let k := 0 as ulong;
+    while k < size {
+        value = value * 10 + .(text[k] as ulong) - 48;
+        k++;
+    }
+    value
+}
+
+-- The heat of a plate of n x n with a hot side, after 100 steps: each place becomes the mean of the 4 around it
+long solve = fn(ulong n) {
+    let a := alloc(n * n * 8) as float64*;
+    let b := alloc(n * n * 8) as float64*;
+    let i := 0 as ulong;
+    while i < n { a[i] = 100.0; b[i] = 100.0; i++; }
+    let step := 0 as ulong;
+    while step < 100 {
+        let y := 1 as ulong;
+        while y + 1 < n {
+            let above := a + .(y - 1) * n;
+            let row := a + y * n;
+            let below := a + .(y + 1) * n;
+            let to := b + y * n;
+            let x := 1 as ulong;
+            while x + 1 < n {
+                to[x] = 0.25 * .(above[x] + below[x] + row[x - 1] + row[x + 1]);
+                x++;
+            }
+            y++;
+        }
+        let t := a;
+        a = b;
+        b = t;
+        step++;
+    }
+    let total := 0.0;
+    i = 0 as ulong;
+    while i < n * n { total += a[i]; i++; }
+    .(total * 1e6) as long
+}
+
+@_start
+int main = fn() {
+    io.printf("%\n", solve(read_n()));
+    0
+}

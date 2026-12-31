@@ -1,3 +1,4 @@
+..@import("mem");
 const io := @import("stdio");
 
 ulong read_n = fn() {
@@ -12,11 +13,18 @@ ulong read_n = fn() {
     value
 }
 
+const BLOCK := 256 as ulong;
+
+-- While all the numbers of a block are bigger, they move at once
 void insertion_sort = fn(ulong* a, ulong size) {
     let i := 1 as ulong;
     while i < size {
         let x := a[i];
         let j := i;
+        while j >= BLOCK && a[j - BLOCK] > x {
+            move_items(a + j - BLOCK + 1, a + j - BLOCK, BLOCK);
+            j -= BLOCK;
+        }
         while j > 0 && a[j - 1] > x {
             a[j] = a[j - 1];
             j -= 1;
