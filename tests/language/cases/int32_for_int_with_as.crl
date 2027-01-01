@@ -1,0 +1,13 @@
+-- int32 for int with as
+-- out: "-5\n"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int p) { p }
+
+@_start
+int main = fn() {
+    let a := -5 as int32;
+    io.printf("%\n", f(a as int));
+    0
+}

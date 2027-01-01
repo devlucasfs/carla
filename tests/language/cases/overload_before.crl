@@ -1,0 +1,14 @@
+-- overload before
+-- out: "12\n"
+..@import("basic");
+const io := @import("stdio");
+
+int g = fn() { h(1) * 10 + h("a") }
+int h = fn(int a) { 1 }
+int h = fn(c_strz a) { 2 }
+
+@_start
+int main = fn() {
+    io.printf("%\n", g());
+    0
+}

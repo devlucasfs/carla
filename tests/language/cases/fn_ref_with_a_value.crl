@@ -1,0 +1,17 @@
+-- fn_ref with a value
+-- out: "10 2.5 1 0\n"
+..@import("basic");
+const io := @import("stdio");
+
+int k = fn(int a) { a * 2 }
+float64 h = fn(float64 a) { a / 2.0 }
+bool odd = fn(int a) { a % 2 == 1 }
+int call = fn(fn_ref f) { let r := fn f(4) as int; r + fn f(1) as int }
+
+@_start
+int main = fn() {
+    let t := ::h;
+    let o := ::odd;
+    io.printf("% % % %\n", call(::k), fn t(5.0) as float64, fn o(3) as bool, fn o(4) as bool);
+    0
+}

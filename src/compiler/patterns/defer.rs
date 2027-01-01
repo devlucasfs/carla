@@ -1,10 +1,11 @@
 use crate::compiler::{
     iterator::ContextIterator,
-    nesting::Context::Common,
-    node::Node::{self, Expression, STMTDefer},
-    patterns::expressions,
-    scanner::{Token, TokenKind::{Sign, Wild}},
+    nesting::Context::{Block, Common},
+    node::{Deferred, Node::{self, Expression, STMTDefer}},
+    patterns::{expressions, flow},
+    scanner::{PBB::Brace, Token, TokenKind::{Semi, Sign, Wild}},
     symbols::Symbols,
+    visitor,
 };
 
 pub fn work(
@@ -12,7 +13,21 @@ pub fn work(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
-    let err = "Enter a valid expression after defer".into();
+    let err = "a `defer` needs a call, `_ = ...;` or a `{ ... }` after it".into();
+    // `defer { ... }`
+    if let Some(Block(Brace, body)) = iterator.peek() {
+        iterator.next();
+        let mut nodes = visitor::block(body, syms);
+        flow::stays(&nodes)?;
+        // nobody gets the value of its last line
+        if let Some(Expression(_, last)) = nodes.last_mut() {
+            *last = false;
+        }
+        if matches!(iterator.peek(), Some(Common(t)) if t.kind == Semi) {
+            iterator.next();
+        }
+        return Ok(STMTDefer(Deferred::Block(nodes)));
+    }
     let Some(Common(next)) = iterator.next() else {
         return Err(err);
     };
@@ -22,7 +37,7 @@ pub fn work(
         let Expression(value, _) = expressions::ignored(syms, iterator)? else {
             return Err(err);
         };
-        return Ok(STMTDefer(value));
+        return Ok(STMTDefer(Deferred::Value(value)));
     }
 
     if !expressions::starts_with(&next.kind) {
@@ -38,5 +53,5 @@ pub fn work(
     }
 
     expressions::warn_unused(&expr, next);
-    Ok(STMTDefer(expr))
+    Ok(STMTDefer(Deferred::Value(expr)))
 }

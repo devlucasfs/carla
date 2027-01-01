@@ -1,0 +1,30 @@
+-- an array in a declaration, in what a function gives and in a method
+-- out: "3 2 1 6\n5 5\n8 9\n4 7\n0 1 2\n"
+..@import("basic");
+const io := @import("stdio");
+
+using A = .[int; 2];
+using P = |int|;
+.[int; 2] twice = fn(int n) { .[int; 2] { n, n } }
+A named = fn(int n) { return A { n, n + 1 }; }
+.[c_strz; 2] texts = fn() { .[c_strz; 2] { "a", "b" } }
+extend P { .[int; 2] both = fn(self, int n) { .[int; 2] { self->0.*, n } } }
+
+@_start
+int main = fn() {
+    .[int; 3] x = .[int; 3] { 1, 2, 3 };
+    x[0] = 6;
+    io.printf("% % % %\n", x[2], x[1], x[0] - 5, x[0]);
+    let t := twice(5);
+    io.printf("% %\n", t[0], t[1]);
+    A y = named(8);
+    io.printf("% %\n", y[0], y[1]);
+    let p := P { 4 };
+    .[int; 2] z = p.both(7);
+    io.printf("% %\n", z[0], z[1]);
+    y = A { 0, 1 };
+    z = .[int; 2] { 3, 2 };
+    io.printf("% % %\n", y[0], y[1], z[1]);
+    _ = texts();
+    0
+}

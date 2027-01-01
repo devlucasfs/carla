@@ -1,0 +1,20 @@
+-- method with a type parameter
+-- out: "2008 3102 5 130 5\n"
+..@import("basic");
+const io := @import("stdio");
+
+concept Num = T where (int) T.num();
+extend int { int num = fn(self) { self.* } }
+extend bool { int num = fn(self) { if self.* : 100 else 0 } }
+using P = |int|;
+extend P { int plus = fn<T: Num>(self, T x, int y) { self->0.* += 1; base(self) + x.num() + y }
+int base = fn(self) { self->0.* * 1000 }
+T pick = fn<T: Num>(self, T a, T b) { if self->0.* > 2 { return a; } b }
+int two = fn<T: Num, U: Num>(T a, U b) { a.num() * 10 + b.num() } }
+
+@_start
+int main = fn() {
+    let p := P { 1 };
+    io.printf("% % % % %\n", p.plus(7, 1), p.plus(true, 2), p.pick(5, 6), P.two(3, true), P { 9 }::pick(5, 6));
+    0
+}

@@ -22,8 +22,7 @@ fn elem(ty: &CarlaType) -> Option<CarlaType> {
         return (!untyped).then_some(out);
     }
     if !ty.dim.is_empty() {
-        out.dim.remove(0);
-        return Some(out);
+        return Some(ty.item());
     }
     match &ty.base {
         Some(Base { symbol: TypeAlias(inner), .. }) => elem(inner),

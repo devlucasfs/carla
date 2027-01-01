@@ -360,6 +360,31 @@ impl CarlaType {
             .position(|n| n.as_ref().and_then(|n| n.get(key)) == Some(value))
     }
 
+    /// Is a value of this type one of the other too? `half` is another name of `float16`, and nothing has to be changed.
+    /// What you name with `using` is a type of its own.
+    pub fn is_same(&self, other: &CarlaType) -> bool {
+        let (a, b) = (self.to_string(), other.to_string());
+        a == b || first_names(&a) == first_names(&b) || {
+            // `.[int; 2] { 1, 2 }` gives the tuple, and the place for it can say that it's an array
+            let value = |ty: &CarlaType| CarlaType { levels: 0, ..ty.clone() };
+            let (one, two) = (value(self), value(other));
+            self.levels == other.levels
+                && (one.is_sized_array() || two.is_sized_array())
+                && one.shape().is_some()
+                && two.shape().is_some()
+                && one.as_tuple().same_items(&two.as_tuple())
+        }
+    }
+
+    fn is_sized_array(&self) -> bool {
+        matches!(self.shape(), Some(Shape::Array { len, .. }) if len >= 0)
+    }
+
+    fn same_items(&self, other: &CarlaType) -> bool {
+        let (Some(a), Some(b)) = (self.tuple_items(), other.tuple_items()) else { return false };
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| first_names(&a.to_string()) == first_names(&b.to_string()))
+    }
+
     pub fn to_string(&self) -> String {
         let mut result = String::new();
 
@@ -467,6 +492,43 @@ impl CarlaType {
         t
     }
 
+    /// `.[T; len]` of this `T`. The `*`s of a type are after its sizes (`.[int; 3]*`), so the ones of an element, in
+    /// `.[int*; 3]`, go inside of a base that has no name of its own.
+    pub fn in_array(self, len: i128) -> Self {
+        let mut array = match self.levels {
+            0 => self,
+            _ => Self {
+                base: Some(Base { id: self.to_string(), symbol: TypeAlias(Box::new(self)) }),
+                ..Default::default()
+            },
+        };
+        array.dim.insert(0, len);
+        array
+    }
+
+    /// The pointer that the elements of this array are (see `in_array`).
+    pub fn pointer_inside(&self) -> Option<&CarlaType> {
+        match &self.base {
+            Some(Base { id, symbol: TypeAlias(inner) }) if id.ends_with('*') => Some(inner),
+            _ => None,
+        }
+    }
+
+    /// The type of an element of this array.
+    pub fn item(&self) -> Self {
+        let mut item = self.clone();
+        item.dim.remove(0);
+        item.plain()
+    }
+
+    /// Without the base of `in_array`, when it isn't an array anymore.
+    pub fn plain(self) -> Self {
+        match self.pointer_inside().filter(|_| self.dim.is_empty()) {
+            Some(inner) => Self { levels: inner.levels + self.levels, ..inner.clone() },
+            None => self,
+        }
+    }
+
     pub fn variadic_of(elem: &CarlaType, syms: &Symbols) -> Result<CarlaType, String> {
         let count = Self::named("ulong", syms)
             .ok_or("variadic parameters need the `ulong` type in scope")?;
@@ -500,9 +562,7 @@ impl CarlaType {
         }
 
         if let Some(&len) = self.dim.first() {
-            let mut elem = self.clone();
-            elem.dim.remove(0);
-            return Some(Shape::Array { len, elem });
+            return Some(Shape::Array { len, elem: self.item() });
         }
 
         if !self.tuple.is_empty() {
@@ -536,6 +596,11 @@ impl CarlaType {
             return MorganaType::Ptr;
         }
 
+        // an array is as many values in a row
+        if let Some(len) = self.dim.first().filter(|len| **len >= 0) {
+            return Tuple(vec![self.item().to_morgana(); *len as usize]);
+        }
+
         if let Some(base) = &self.base {
             match &base.symbol {
                 BType(btype) => return btype.clone(),
@@ -559,6 +624,36 @@ impl CarlaType {
 
         unreachable!()
     }
+}
+
+/// The names of the language that are only another name of the same type.
+fn first_name(name: &str) -> &str {
+    match name {
+        "ibyte" | "int8" => "byte",
+        "ubyte" => "uint8",
+        "short" | "ishort" => "int16",
+        "ushort" => "uint16",
+        "word" | "iword" => "int32",
+        "uword" => "uint32",
+        "long" | "ilong" => "int64",
+        "ulong" => "uint64",
+        "half" => "float16",
+        "float" => "float32",
+        "double" => "float64",
+        other => other,
+    }
+}
+
+fn first_names(ty: &str) -> String {
+    let mut out = String::with_capacity(ty.len());
+    let mut rest = ty;
+    while let Some(c) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        let size = if is_word(c) { rest.find(|c| !is_word(c)).unwrap_or(rest.len()) } else { c.len_utf8() };
+        out += first_name(&rest[..size]);
+        rest = &rest[size..];
+    }
+    out
 }
 
 /// Token alone: can it start a type? (`.` is decided by `starts_type`, it needs lookahead.)
@@ -585,7 +680,15 @@ pub fn work(
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
     if token.kind == BitOperator(OR) {
-        return parse_tuple(syms, iterator);
+        let mut tuple = parse_tuple(syms, iterator)?;
+        // `|int, byte|*`
+        if let Node::InternalType(ty) = &mut tuple {
+            while !iterator.half && matches!(iterator.peek(), Some(Context::Common(t)) if t.kind == MathOperator(Star)) {
+                iterator.next();
+                ty.levels += 1;
+            }
+        }
+        return Ok(tuple);
     }
 
     if token.kind == Keyword(Keywords::Reg) {
@@ -681,7 +784,7 @@ fn parse_array_body(
     };
 
     let mut inner = ContextIterator::new(&ctx[..split], 0);
-    let mut elem = parse_type(syms, &mut inner)?;
+    let elem = parse_type(syms, &mut inner)?;
     if inner.peek().is_some() {
         return Err(format!("Unexpected tokens after the element type. {usage}"));
     }
@@ -691,9 +794,6 @@ fn parse_array_body(
             "an array can't have a `{}` inside: its size is only known by who calls the function",
             elem.to_string()
         ));
-    }
-    if elem.levels > 0 {
-        return Err("Arrays of pointers (`.[T*; N]`) aren't supported yet".into());
     }
 
     // Size
@@ -716,7 +816,7 @@ fn parse_array_body(
 
     iterator.next(); // consume the `[...]` block
 
-    elem.dim.insert(0, size);
+    let mut elem = elem.in_array(size);
 
     // `.[int; 3]*` -> pointer to the array
     while let Some(Context::Common(tk)) = iterator.peek() {
@@ -819,6 +919,14 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
             Comma => iterator.next(),
             BitOperator(OR) => {
                 iterator.next();
+                break;
+            }
+            // `|int, |byte, int||`: it closes two tuples
+            TokenKind::Or => {
+                if iterator.half {
+                    iterator.next();
+                }
+                iterator.half = !iterator.half;
                 break;
             }
             _ => {

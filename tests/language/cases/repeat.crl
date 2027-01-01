@@ -1,0 +1,14 @@
+-- repeat
+-- out: "x x t x end\n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+
+@_start
+int main = fn() {
+    let n := 0; repeat { defer d("x"); n++;
+    if n < 3 { continue; } d("t"); } while n < 3;
+    io.println("end");
+    0
+}

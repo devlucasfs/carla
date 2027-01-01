@@ -1,0 +1,10 @@
+-- open a tuple, not one
+-- error: "isn't a tuple"
+..@import("basic");
+const io := @import("stdio");
+
+@_start
+int main = fn() {
+    let a, b := 3;
+    0
+}

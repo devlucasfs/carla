@@ -1,0 +1,15 @@
+-- open a tuple
+-- out: "3 x x x\n"
+-- warning: "takes the name `a`"
+..@import("basic");
+const io := @import("stdio");
+
+|int, c_strz| f = fn(int n) { n, "x" }
+
+@_start
+int main = fn() {
+    let a, b := f(1);
+    let _, c := f(2); var a, d := f(3);
+    io.printf("% % % %\n", a, b, c, d);
+    0
+}

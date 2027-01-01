@@ -1,0 +1,13 @@
+-- open a tuple, known name
+-- error: "a is already known"
+..@import("basic");
+const io := @import("stdio");
+
+|int, int| f = fn() { 1, 2 }
+
+@_start
+int main = fn() {
+    let a := 1;
+    let a, b := f();
+    0
+}

@@ -1,0 +1,12 @@
+-- sizeof a written tuple
+-- out: "16 24 8 3 8\n"
+..@import("basic");
+const io := @import("stdio");
+
+using N = |int, |byte, int||;
+
+@_start
+int main = fn() {
+    io.printf("% % % % %\n", @sizeof(|int, byte|), @sizeof(|int, |byte, int||), @sizeof(|int, byte|*), @fieldcount(|int, byte, int|), @offsetof(|byte, int|, 1));
+    0
+}

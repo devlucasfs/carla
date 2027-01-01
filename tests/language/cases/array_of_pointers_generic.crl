@@ -1,0 +1,18 @@
+-- a concept with an array of pointers
+-- out: "7 2\n"
+..@import("basic");
+const io := @import("stdio");
+
+concept Num = T where (int) T.num();
+extend int { int num = fn(self) { self.* } }
+int total = fn<T: Num>(.[T*; 2]* all) { all.*[0].*.num() + all.*[1].*.num() }
+T first = fn<T: Num>(.[T*; N]* all) { all.*[0].* }
+
+@_start
+int main = fn() {
+    let a := 2;
+    let b := 5;
+    let all := .[int*; 2] { &a, &b };
+    io.printf("% %\n", total(&all), first(&all));
+    0
+}

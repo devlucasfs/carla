@@ -373,7 +373,7 @@ pub fn work(
             }))
         }
         Some(crate::compiler::nesting::Context::Common(tk)) if tk.kind == crate::compiler::scanner::TokenKind::Comma => Err(format!(
-            "a declaration has one name: to open a tuple, use `if let {name}, other := value; true {{ ... }}`"
+            "a declaration has one name: to open a tuple, use `let {name}, other := value;`"
         )),
         _ => Err(format!("expected `=`, `:=` or `;` after `{name}`")),
     }

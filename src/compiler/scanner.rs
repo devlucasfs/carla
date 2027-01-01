@@ -844,10 +844,6 @@ impl Scanner {
                             i += 1;
                         }
 
-                        if i < self.bytes.len() && self.bytes[i] == b'(' {
-                            i += 1;
-                        }
-
                         let mut depth = 1usize;
                         let mut in_string = false;
                         let mut content: Vec<u8> = Vec::new();

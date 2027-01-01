@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     compiler::{
-        abi, node::Node::{
+        abi, node::{Deferred, Node::{
             self, Declaration, Declare, Expression, Extension, Function, Namespace, Nop, STMTDefer,
             STMTReturn, STMTReturnTuple, STMTReturnVoid, Unfoldable,
-        }, patterns::{
+        }}, patterns::{
             assign::{Assign, Target}, binding::Binding, concept_fn, conditional::Conditional, expressions::{
                 self, AsmPlace, BinOp, Compiled, Expr, Operand, Step, StepOp, UnOp, register_signature,
-            }, r#extern::Extern, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Access, Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
+            }, r#extern::Extern, flow, for_loop::ForLoop, incdec::IncDec, lambda::{LambdaRunner, Modifiers}, reg::{Access, Loc, Slice}, switch::SwitchStmt, types::CarlaType, unfold::Unfold, while_loop::{RepeatLoop, WhileLoop},
         }, symbols::{
             Symbol::{ExternFunction, UnfoldFunction, Variable},
             Symbols,
@@ -24,7 +24,8 @@ pub struct Codegen {
     pub nodes: Vec<Node>,
     pub code: String,
     pub extending: Option<CarlaType>,
-    pub loops: Vec<(String, String)>,
+    /// Where a `continue` and a `break` go, and how many of `outer_defers` are of who is around the loop.
+    pub loops: Vec<(String, String, usize)>,
     pub value_to: Option<String>,
     pub ret: Option<CarlaType>,
     /// Where the nodes are, and how many there were after the list (see `Node::Lines`).
@@ -32,8 +33,8 @@ pub struct Codegen {
     /// Label of the end of the function, where a `return;` goes.
     pub end: String,
     /// The `defer`s of this block so far, and the ones of the blocks around it.
-    pub defers: Vec<Compiled>,
-    pub outer_defers: Vec<Compiled>,
+    pub defers: Vec<Deferred>,
+    pub outer_defers: Vec<Deferred>,
     /// Type of the variables that a block or a branch can give a value to (see `value_to`).
     pub dests: HashMap<String, CarlaType>,
 
@@ -41,12 +42,41 @@ pub struct Codegen {
     pub registers: HashMap<String, (Loc, Option<Slice>)>,
     /// How much of `code` has what is done after a panic (see `after_panics`).
     pub checked: usize,
+    /// The function can get to its end without a value.
+    pub falls: bool,
 }
 
 fn require(res: Result<(), String>) {
     if let Err(e) = res {
         CompilerOutputs::fatal(e);
     }
+}
+
+/// Can the function get to its end without a value? Then it says it, in the code of the user.
+pub fn falls(ret: &CarlaType, nodes: &[Node], body: &[crate::compiler::nesting::Context], symbol: &str) -> bool {
+    let falls = ret.to_morgana() != Void && !flow::leaves(nodes);
+    if let (true, Some(last)) = (falls, flow::last_token(body)) {
+        let name = abi::display_name(symbol.split(abi::OVERLOAD_MARK).next().unwrap_or(symbol));
+        let name = crate::compiler::symbols::written_name(&name).to_string();
+        // the symbol of a method doesn't say where its type ends
+        let name = if name.starts_with(abi::PREFIX) { "this method".into() } else { format!("`{name}`") };
+        super::patterns::warn(last, &format!("{name} can end here without a value, and then it gives zero: it has to return a `{}`", ret.to_string()));
+    }
+    falls
+}
+
+/// An argument is a value, and not a place: one that is changed becomes a variable of the function.
+pub fn own_arguments(args: &mut [(String, MorganaType)], body: String) -> String {
+    let mut own = String::new();
+    for (name, ty) in args {
+        if matches!(ty, MorganaType::Tuple(_)) || !body.contains(&format!("store {name} ")) {
+            continue;
+        }
+        let given = fresh_name("g");
+        own += &format!("{}\n", ir_declare(name, ty, &given));
+        *name = given;
+    }
+    own + &body
 }
 
 fn fresh_name(prefix: &str) -> String {
@@ -270,7 +300,9 @@ impl<'a> MorganaExpr<'a> {
                 (parts.swap_remove(0), s.ty.clone())
             }
 
-            StepOp::Call(name, args) => {
+            StepOp::Named(name) => (name.clone(), s.ty.clone()),
+
+            StepOp::Call(name, args) | StepOp::Guarded(name, args, _) => {
                 let mut parts = vec![];
 
                 for a in args {
@@ -285,13 +317,16 @@ impl<'a> MorganaExpr<'a> {
                 };
 
                 let t = self.fresh();
+                if let StepOp::Guarded(.., ok) = &s.op {
+                    self.line(format!("{}{ok}", panic::CATCH));
+                }
 
                 if ty.to_morgana() == MorganaType::Void {
                     self.line(format!("call {name}({})", parts.join(", ")));
                 } else {
                     self.line(format!("{t} = call {name}({})", parts.join(", ")));
                 }
-                if self.syms.modules.has_nopanic() {
+                if self.syms.modules.has_nopanic() && !matches!(s.op, StepOp::Guarded(..)) {
                     self.line(format!("{}{name}", panic::CALLED));
                 }
 
@@ -903,7 +938,7 @@ impl Codegen {
                         }
                     }
 
-                    let args: Vec<_> = params
+                    let mut args: Vec<_> = params
                         .iter()
                         .map(|(name, ty)| {
                             (name.clone(), ty.to_morgana())
@@ -931,7 +966,12 @@ impl Codegen {
                             _ => todo!(),
                         };
 
+                        let falls = match &func.run {
+                            LambdaRunner::Scope(ctx) => falls(&ret_ty, &runner, ctx, &decl.identifier),
+                            _ => false,
+                        };
                         let mut cgen = Codegen::new(runner);
+                        cgen.falls = falls;
                         let body = cgen.function_body(sym, ret_ty, func.modifiers);
                         sym.set_unsafe(outside);
 
@@ -957,12 +997,14 @@ impl Codegen {
                         compile(sym)
                     };
 
+                    let body = own_arguments(&mut args, body);
+
                     let ctype = decl._type.unwrap();
 
                     // Norn declares the functions of the top level before the first call. A method,
                     // or a function of a module, can also be called above where it is, and so can any
                     // one of two files that import each other
-                    if decl.identifier.starts_with(abi::PREFIX) || sym.modules.circular() {
+                    if decl.identifier.starts_with(abi::PREFIX) || sym.modules.circular() || sym.is_overload(&decl.identifier) {
                         let types = args.iter().map(|(_, ty)| ty.clone()).collect();
                         sym.forwards.push(morgana::forward(
                             ctype.to_morgana(),
@@ -1012,7 +1054,7 @@ impl Codegen {
                             ty.to_string(),
                         );
 
-                        if x != y {
+                        if !tty.is_same(&ty) {
                             CompilerOutputs::fatal(format!(
                                 "You defined {} as a {x} but was found {y}",
                                 crate::compiler::symbols::written_name(&decl.identifier)
@@ -1093,7 +1135,7 @@ impl Codegen {
                         let ret_t = ret.clone().unwrap();
                         let (x, y) = (ret_t.to_string(), ty.to_string());
 
-                        if x != y {
+                        if !ret_t.is_same(&ty) {
                             CompilerOutputs::fatal(format!(
                                 "You can't return a {y}, because the expected type is {x}",
                             ));
@@ -1158,7 +1200,7 @@ impl Codegen {
                         let ret_t = ret.clone().unwrap();
                         let ty = c.ty.clone().unwrap();
 
-                        if ret_t.to_string() != ty.to_string() {
+                        if !ret_t.is_same(&ty) {
                             CompilerOutputs::fatal(format!(
                                 "You can't return a {}, cuz was expected {}",
                                 ty.to_string(),
@@ -1245,7 +1287,7 @@ impl Codegen {
                     let ret_t = ret.clone().unwrap();
                     let (x, y) = (ret_t.to_string(), ty.to_string());
 
-                    if x != y {
+                    if !ret_t.is_same(&ty) {
                         CompilerOutputs::fatal(format!(
                             "You can't return a {y}, because the expected type is {x}",
                         ));
@@ -1321,7 +1363,8 @@ impl Codegen {
                         };
                         let (value, ty) = self.eval(sym, &expr);
 
-                        if ty.to_morgana() != *want {
+                        let differs = items.get(i).is_some_and(|item| !item.is_same(&ty) && expressions::arg_cost(expr.expr(), item).is_none() && !(ty.to_string() == "c_strz" && item.to_string() == "byte*") && !expressions::same_shape(&ty, item));
+                        if ty.to_morgana() != *want || differs {
                             CompilerOutputs::fatal(format!(
                                 "Tuple element {i}: you can't return a {}, because the expected type is {}",
                                 ty.to_string(),
@@ -1345,20 +1388,22 @@ impl Codegen {
                 }
 
                 (Node::Break, _) => {
-                    let Some((_, end)) = self.loops.last().cloned() else {
+                    let Some((_, end, around)) = self.loops.last().cloned() else {
                         CompilerOutputs::fatal("`break` outside of a loop");
                         unreachable!();
                     };
 
+                    self.leave_to(sym, around);
                     self.emit(morgana::ir_jmp(&end));
                 }
 
                 (Node::Continue, _) => {
-                    let Some((cont, _)) = self.loops.last().cloned() else {
+                    let Some((cont, _, around)) = self.loops.last().cloned() else {
                         CompilerOutputs::fatal("`continue` outside of a loop");
                         unreachable!();
                     };
 
+                    self.leave_to(sym, around);
                     self.emit(morgana::ir_jmp(&cont));
                 }
 
@@ -1432,7 +1477,7 @@ impl Codegen {
         }
 
         let defers = self.defers.clone();
-        self.run_defers(sym, &defers);
+        self.run_defers(sym, &defers, 0);
 
         self.code.clone()
     }
@@ -1448,6 +1493,9 @@ impl Codegen {
     pub fn function_body(&mut self, sym: &mut Symbols, ret: CarlaType, how: Modifiers) -> String {
         self.end = fresh_name("L");
         let mut body = self.generate(sym, Some(ret));
+        if self.falls {
+            body += &self.nothing();
+        }
         let end = std::mem::take(&mut self.end);
         if body.contains(&end) {
             body.push_str(&morgana::ir_label(&end));
@@ -1482,7 +1530,7 @@ impl Codegen {
             };
             let mut out = Codegen { registers: self.registers.clone(), ..Default::default() };
             for defer in defers.iter().rev() {
-                out.eval(sym, defer);
+                out.deferred(sym, defer);
             }
             // one that panics again changes nothing: it's already leaving
             let mut leave: String = out
@@ -1521,11 +1569,21 @@ impl Codegen {
         }
     }
 
-    /// Runs the calls of `defers`, the last one first.
-    fn run_defers(&mut self, sym: &mut Symbols, defers: &[Compiled]) {
+    fn deferred(&mut self, sym: &mut Symbols, defer: &Deferred) {
+        match defer {
+            Deferred::Value(value) => _ = self.eval(sym, value),
+            Deferred::Block(nodes) => {
+                let code = self.sub(sym, nodes, true, None);
+                self.append(code);
+            }
+        }
+    }
+
+    /// Runs the `defers` from `first` on, the last one first.
+    fn run_defers(&mut self, sym: &mut Symbols, defers: &[Deferred], first: usize) {
         self.after_panics(sym);
-        for (i, defer) in defers.iter().enumerate().rev() {
-            self.eval(sym, defer);
+        for (i, defer) in defers.iter().enumerate().skip(first).rev() {
+            self.deferred(sym, defer);
             // the ones that are left still run if this one panics
             let mine = std::mem::replace(&mut self.defers, defers[..i].to_vec());
             let outer = std::mem::take(&mut self.outer_defers);
@@ -1537,14 +1595,14 @@ impl Codegen {
     /// Other variables took the names of these: what this block had for the end with them is done now, and
     /// only once. The new ones already have their values, which can come from the old ones.
     fn end_replaced(&mut self, sym: &mut Symbols, names: &[String]) {
-        if names.is_empty() || !self.defers.iter().any(|d| d.expr().mentions(names)) {
+        if names.is_empty() || !self.defers.iter().any(|d| d.mentions(names)) {
             return;
         }
         self.after_panics(sym);
-        while let Some(at) = self.defers.iter().rposition(|d| d.expr().mentions(names)) {
+        while let Some(at) = self.defers.iter().rposition(|d| d.mentions(names)) {
             // the ones that are left still run if this one panics
             let defer = self.defers.remove(at);
-            self.eval(sym, &defer);
+            self.deferred(sym, &defer);
             self.after_panics(sym);
         }
     }
@@ -1552,7 +1610,13 @@ impl Codegen {
     /// What goes before leaving the function: the defers of this block and of the ones around it.
     fn leave(&mut self, sym: &mut Symbols) {
         let defers = [&self.outer_defers[..], &self.defers[..]].concat();
-        self.run_defers(sym, &defers);
+        self.run_defers(sym, &defers, 0);
+    }
+
+    /// What goes before a `break` or a `continue`: the defers of the turn that ends, and not the `around` of outside.
+    fn leave_to(&mut self, sym: &mut Symbols, around: usize) {
+        let defers = [&self.outer_defers[..], &self.defers[..]].concat();
+        self.run_defers(sym, &defers, around);
     }
 
     /// `return;`
@@ -1683,7 +1747,7 @@ impl Codegen {
         brk: String,
     ) -> String {
         let mut cg = self.inner(nodes);
-        cg.loops.push((cont, brk));
+        cg.loops.push((cont, brk, cg.outer_defers.len()));
 
         sym.push_scope();
 

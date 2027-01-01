@@ -1,0 +1,17 @@
+-- method with a type parameter, wrong
+-- error: "can't call `P.plus`"
+..@import("basic");
+const io := @import("stdio");
+
+concept Num = T where (int) T.num();
+extend int { int num = fn(self) { self.* } }
+extend bool { int num = fn(self) { if self.* : 100 else 0 } }
+using P = |int|;
+extend P { int plus = fn<T: Num>(self, T x) { x.num() } }
+
+@_start
+int main = fn() {
+    let p := P { 1 };
+    io.printf("%\n", p.plus("a"));
+    0
+}

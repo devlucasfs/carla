@@ -1,0 +1,17 @@
+-- assign to an argument
+-- out: "66 4 10 5 9\n"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int a, int b) { a = a + 1; b *= 2; a++; a * 10 + b }
+int g = fn(int n) { let s := 0; while n > 0 { s += n; n--; } s }
+void h = fn(int* p, int n) { p.* = n; p = p + 1; p.* = 9; }
+
+@_start
+int main = fn() {
+    let x := 4;
+    io.printf("% % % ", f(x, 3), x, g(4));
+    let t := .[int; 2] { 1, 2 }; h(&t as int*, 5);
+    io.printf("% %\n", .(&t as int*)[0], .(&t as int*)[1]);
+    0
+}

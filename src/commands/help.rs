@@ -2,7 +2,7 @@ use colorize::AnsiColor;
 
 #[allow(unused_imports)]
 use crate::{command, command_fn, terminal::{Command, Flag}, versions::FIRST_VERSION_EVER};
-use crate::{commands::{COMMANDS, version}, terminal::tricks::{TRICK_MSG, TRICKS}};
+use crate::{plugins, commands::{COMMANDS, version}, terminal::{parser::positionals, tricks::{TRICK_MSG, TRICKS}}};
 
 #[derive(Clone, Copy)]
 enum WrapStyle {
@@ -51,6 +51,13 @@ fn flag_label(flag: &Flag) -> Option<String> {
 }
 
 command_fn!(help(args) {} => {
+    // `carla help hello`: only one of a plugin
+    if let Some(name) = positionals(&args).first() {
+        if plugins::run(name, &["--help".into()]).is_some() {
+            return;
+        }
+    }
+
     let width = COMMANDS
         .iter()
         .flat_map(|c| c.flags.iter())
@@ -74,6 +81,12 @@ command_fn!(help(args) {} => {
             }
         }
         println!();
+    }
+
+    let plugins: Vec<_> = plugins::all().into_iter().filter_map(|(_, plugin)| plugin.ok()).collect();
+    if !plugins.is_empty() {
+        println!("{}:", "plugins".b_magenta().bold());
+        plugins.iter().for_each(plugins::help::short);
     }
 
     println!("{}:", "tricks".b_magenta().bold());

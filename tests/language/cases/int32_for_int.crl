@@ -1,0 +1,13 @@
+-- int32 for int
+-- error: "has to be a `int`, and it's a `int32`"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int p) { p }
+
+@_start
+int main = fn() {
+    let a := 5 as int32;
+    io.printf("%\n", f(a));
+    0
+}

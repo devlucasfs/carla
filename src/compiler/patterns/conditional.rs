@@ -83,7 +83,7 @@ fn common_type(then: &mut [Node], other: &mut [Node]) -> Result<Option<CarlaType
     let (Some(a), Some(b)) = (value_ty(then), value_ty(other)) else {
         return Ok(None);
     };
-    if a.to_string() == b.to_string() {
+    if a.is_same(&b) {
         return Ok(Some(a));
     }
 
@@ -99,7 +99,7 @@ fn common_type(then: &mut [Node], other: &mut [Node]) -> Result<Option<CarlaType
     }
 
     match (value_ty(then), value_ty(other)) {
-        (Some(x), Some(y)) if x.to_string() == y.to_string() => Ok(Some(x)),
+        (Some(x), Some(y)) if x.is_same(&y) => Ok(Some(x)),
         _ => Err(format!(
             "the branches of the `if` have different types: `{}` and `{}` (use `as`)",
             a.to_string(),

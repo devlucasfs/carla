@@ -1,0 +1,17 @@
+-- all ways leave
+-- out: "6 2 8 1 2\n"
+..@import("basic");
+const io := @import("stdio");
+
+using E = enum { a, b };
+int f = fn(int a) { if a == 1 { return 5; } else { return 6; } }
+int g = fn(E e) { switch e { case .a: 1 case .b: 2 } }
+int h = fn() { while true { if f(1) == 5 { return 8; } } }
+int k = fn(int a) { if a > 3 { return 1; } panic!("no"); }
+int m = fn(int a) { for let i : 0..3 { if i == a { return i; } } return -1; }
+
+@_start
+int main = fn() {
+    io.printf("% % % % %\n", f(2), g(.b), h(), k(4), m(2));
+    0
+}

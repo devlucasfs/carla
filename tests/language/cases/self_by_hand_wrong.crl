@@ -1,0 +1,13 @@
+-- self by hand, wrong
+-- error: "the `self` of `P.up` has to be a `P*`"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int|; using Q = |int, int|;
+extend P { void up = fn(self, int n) { self->0.* += n; } }
+
+@_start
+int main = fn() {
+    let q := Q { 1, 2 }; P.up(&q, 5);
+    0
+}

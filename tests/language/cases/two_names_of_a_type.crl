@@ -1,0 +1,18 @@
+-- two names of a type
+-- out: "3.0 1.5 2.5 1.5 3 4\n"
+..@import("basic");
+const io := @import("stdio");
+
+half f = fn(float16 x) { x }
+|ulong, short| g = fn() { 3 as uint64, 4 as int16 }
+using P = |double, word|;
+
+@_start
+int main = fn() {
+    let a := 1.5 as half; float16 b = f(a); b = a; a = b + a;
+    let p := P { 2.5 as float64, 7 as int32 };
+    let q := if b > a : a else b;
+    let l, s := g(); uint64 m = l;
+    io.printf("% % % % % %\n", a, b, (&p)->0.*, q, m, s);
+    0
+}

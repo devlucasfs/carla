@@ -1,0 +1,23 @@
+-- nopanic of a call
+-- out: "bye h 6 1\nbye h 0 0\nworked bye h 1 0 -7\n"
+..@import("basic");
+const io := @import("stdio");
+
+void bye = fn(c_strz s) { io.printf("bye % ", s); }
+int half_of = fn(int x) { defer bye("h"); if x < 0 { panic!("negative"); } x / 2 }
+int deep = fn(int x) { half_of(x) + 1 }
+int safe = fn(int x) nopanic! { deep(x) * 10 }
+void work = fn(int x) { if x > 3 { panic!("big"); } io.printf("worked "); }
+int fine = fn(int x) { x }
+int both = fn(int x) nopanic! { let v, ok := nopanic!(deep(x)); if !ok { panic!("again"); } v }
+int inner = fn(int x) { let v, ok := nopanic!(deep(x)); if ok { return v; } -7 }
+
+@_start
+int main = fn() {
+    let v, ok := nopanic!(deep(10));
+    io.printf("% %\n", v, ok);
+    let w, ko := nopanic!(deep(-10));
+    io.printf("% %\n", w, ko);
+    io.printf("% % %\n", nopanic!(work(1)), nopanic!(work(9)), inner(-1));
+    0
+}

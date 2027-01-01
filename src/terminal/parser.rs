@@ -225,7 +225,8 @@ pub fn apply_defaults(cmd: &Command, args: &mut Args, eva: &Eva, default_ns: &st
     }
 }
 
-pub fn run(commands: &[Command], argv: &[String]) -> Result<(), ParseError> {
+/// `tricks` are the ones of the plugins, that can change what the command gets.
+pub fn run(commands: &[Command], argv: &[String], tricks: &[crate::plugins::Trick]) -> Result<(), ParseError> {
     let (cmd, mut args) = parse(commands, argv)?;
 
     let default_ns = platform_namespace(argv).unwrap_or(DEFAULT_NAMESPACE);
@@ -235,7 +236,7 @@ pub fn run(commands: &[Command], argv: &[String]) -> Result<(), ParseError> {
         Err(_) => {}
     }
 
-    (cmd.function)(args);
+    (cmd.function)(crate::plugins::before(cmd, args, tricks));
     Ok(())
 }
 

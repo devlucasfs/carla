@@ -5,6 +5,27 @@ use crate::compiler::{
     probe::Loc,
 };
 
+/// What a `defer` does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Deferred {
+    Value(Compiled),
+    Block(Vec<Node>),
+}
+
+impl Deferred {
+    /// Does it use one of these variables?
+    pub fn mentions(&self, names: &[String]) -> bool {
+        match self {
+            Deferred::Value(value) => value.expr().mentions(names),
+            // in any part of any statement: each name is a text there
+            Deferred::Block(nodes) => {
+                let all = format!("{nodes:?}");
+                names.iter().any(|name| all.contains(&format!("{name:?}")))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Export,
@@ -16,7 +37,7 @@ pub enum Node {
     Extension(CarlaType, Vec<Node>),
     /// `namespace a { .. }`: the full path (`["a", "b"]` for `a.b`) and the body's nodes.
     Namespace(Vec<String>, Vec<Node>),
-    STMTDefer(Compiled),
+    STMTDefer(Deferred),
     STMTReturn(Compiled),
     STMTReturnTuple(Vec<Compiled>),
     /// `return;`, or `_` as the last thing of a block (`true`): leaves a `void` function.

@@ -1,0 +1,17 @@
+-- forward fn_ref of a method
+-- out: "3\n4\n"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int|;
+void run = fn(fn_ref f, generic_ptr p) { fn f(p); }
+void a = fn() { let p := P { 3 }; run(::P.show, &p); }
+extend P { void other = fn(self) { run(::P.show, self); }
+void show = fn(self) { io.printf("%\n", self->0.*); } }
+
+@_start
+int main = fn() {
+    a();
+    let p := P { 4 }; p.other();
+    0
+}

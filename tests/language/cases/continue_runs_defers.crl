@@ -1,0 +1,12 @@
+-- continue runs defers
+-- out: "t x x t x end\n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+
+@_start
+int main = fn() {
+    for let i : 0..3 { defer d("x"); if i == 1 { continue; } d("t"); } io.println("end");
+    0
+}

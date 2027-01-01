@@ -1,0 +1,15 @@
+-- return checks each
+-- error: "you can't return a int"
+..@import("basic");
+const io := @import("stdio");
+
+using Id = int;
+|Id, int| f = fn() { 3 as Id, 4 }
+|Id, int| g = fn(int n) { return n, 4; }
+
+@_start
+int main = fn() {
+    let a := 0;
+    _ = a;
+    0
+}

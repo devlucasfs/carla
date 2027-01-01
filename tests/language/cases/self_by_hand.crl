@@ -1,0 +1,15 @@
+-- self by hand
+-- out: "9\n"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int|;
+extend P { void up = fn(self, int n) { self->0.* += n; }
+void twice = fn(self) { up(self, 1); up(self, 2); } }
+
+@_start
+int main = fn() {
+    let p := P { 1 }; p.twice(); P.up(&p, 5);
+    io.printf("%\n", (&p)->0.*);
+    0
+}

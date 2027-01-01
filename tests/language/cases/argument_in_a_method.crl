@@ -1,0 +1,14 @@
+-- argument in a method
+-- out: "7\n"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int|;
+extend P { int up = fn(self, int n) { n += self->0.*; n } }
+
+@_start
+int main = fn() {
+    let p := P { 3 };
+    io.printf("%\n", p.up(4));
+    0
+}

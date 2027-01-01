@@ -1,0 +1,12 @@
+-- switch in a loop
+-- out: "x x end\n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+
+@_start
+int main = fn() {
+    for let i : 0..2 { defer d("x"); switch i { case 0: { continue; } default: { break; } } } io.println("end");
+    0
+}

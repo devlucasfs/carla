@@ -79,6 +79,8 @@ pub struct ConceptFn {
     pub modifiers: Modifiers,
     pub body: Vec<Context>,
     namespace: Vec<String>,
+    /// Of a method: the type that it extends. Its `self` is the first one of `params`, if it has one.
+    pub owner: Option<CarlaType>,
     at: probe::Loc,
 }
 
@@ -167,6 +169,7 @@ fn type_params(it: &mut ContextIterator<'_>) -> Result<Vec<(String, Vec<String>)
 
 fn mentions(ty: &CarlaType, var: &str) -> bool {
     ty.tuple.iter().any(|t| mentions(t, var)) || ty.tuple.is_empty() && ty.base_id() == Some(var)
+        || ty.pointer_inside().is_some_and(|t| mentions(t, var))
 }
 
 fn parameters(
@@ -176,6 +179,22 @@ fn parameters(
 ) -> Result<Vec<(String, CarlaType)>, String> {
     let mut it = ContextIterator::new(body, 0);
     let mut params: Vec<(String, CarlaType)> = vec![];
+
+    // `fn<T: Eq>(self, T a)`, in an `extend`
+    let has_self = |it: &ContextIterator, n: usize| matches!(common(it.peek_nth(n)), Some(t) if matches!(&t.kind, Identifier(id) if id == "self"));
+    let is_mut = matches!(common(it.peek()), Some(t) if t.kind == Keyword(crate::compiler::scanner::Keywords::Mut));
+    if has_self(&it, is_mut as usize) {
+        let owner = syms.extending().ok_or("`self` is only allowed in functions inside an extend block")?;
+        if owner.dim.first() == Some(&ANY_DIM) {
+            return Err("a method of an array of any length can't have type parameters: write it as a function".into());
+        }
+        params.push(("self".into(), owner.pointer_to()));
+        it.def(1 + is_mut as usize);
+        match common(it.next()).map(|t| &t.kind) {
+            Some(Comma) | None => {}
+            _ => return Err("Expected , or ) after self".into()),
+        }
+    }
 
     while let Some(first) = it.next() {
         let Common(first) = first else {
@@ -239,9 +258,6 @@ pub fn declare(
     syms: &mut Symbols,
     iterator: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
-    if syms.extending().is_some() {
-        return Err("a method can't have type parameters: write it as a function".into());
-    }
     if syms.exporting() {
         return Err("a function with type parameters has no symbol of its own to `export`".into());
     }
@@ -314,6 +330,7 @@ pub fn declare(
     let f = ConceptFn {
         symbol: format!("{base}__concept_{}", abi::signature_key(&sig)),
         namespace: syms.namespace_path().to_vec(),
+        owner: syms.extending().cloned(),
         body: body.clone(),
         at: token.into(),
         base,
@@ -355,6 +372,10 @@ pub fn substitute(ty: &CarlaType, bound: &[(String, CarlaType)]) -> CarlaType {
         out.tuple = ty.tuple.iter().map(|t| substitute(t, bound)).collect();
         return out;
     }
+    if let Some(pointer) = ty.pointer_inside() {
+        let item = CarlaType { dim: vec![], levels: 0, ..substitute(pointer, bound).in_array(0) };
+        return CarlaType { dim: ty.dim.clone(), levels: ty.levels, ..item };
+    }
     match bound.iter().find(|(v, _)| ty.base_id() == Some(v)) {
         Some((_, real)) => {
             let mut out = real.clone();
@@ -390,6 +411,23 @@ fn unify(
         };
     }
 
+    if let Some(pointer) = param.pointer_inside().filter(|p| vars.iter().any(|(v, _)| mentions(p, v))) {
+        let fits = given.levels == param.levels
+            && given.dim.len() == param.dim.len()
+            && param.dim.iter().zip(&given.dim).all(|(want, got)| *want == ANY_DIM || want == got);
+        if let Some(inner) = given.pointer_inside().filter(|_| fits) {
+            return unify(pointer, inner, vars, bound);
+        }
+        // what `.[int*; 2] { a, b }` gives is the tuple with as many values
+        let items = CarlaType { levels: 0, ..given.clone() };
+        return match items.tuple_items().filter(|_| given.levels == param.levels) {
+            Some(items) if matches!(param.dim[..], [n] if n == ANY_DIM || n == items.len() as i128) => {
+                items.iter().try_for_each(|item| unify(pointer, item, vars, bound))
+            }
+            _ => differ(param),
+        };
+    }
+
     let Some((var, _)) = vars.iter().find(|(v, _)| param.base_id() == Some(v)) else {
         return if param.to_string() == given.to_string() { Ok(()) } else { differ(param) };
     };
@@ -414,6 +452,7 @@ fn unify(
             return differ(param);
         }
     }
+    let real = real.plain();
     if real.base.is_none() && real.tuple.is_empty()
         || real.levels == 0 && real.dim.is_empty() && real.to_string() == "void"
     {
@@ -977,6 +1016,9 @@ fn compile(f: &Rc<ConceptFn>, out: &mut Codegen, syms: &mut Symbols) {
     let body = syms.with_namespace(&f.namespace, |syms| {
         let vars = f.vars.iter().map(|(v, _)| (v.clone(), CarlaType::opaque(v))).collect();
         let before = syms.set_type_vars(vars);
+        if let Some(owner) = &f.owner {
+            syms.enter_extension(owner.clone());
+        }
         syms.set_concept_fn(Some(f.clone()));
         syms.push_scope();
         for (name, ty) in &params {
@@ -993,12 +1035,17 @@ fn compile(f: &Rc<ConceptFn>, out: &mut Codegen, syms: &mut Symbols) {
             methods.push(count);
         }
         let outside = syms.set_unsafe(f.modifiers.unsafe_names);
-        let mut code = Codegen::new(visitor::work(&f.body, syms));
+        let nodes = visitor::work(&f.body, syms);
+        let falls = crate::compiler::codegen::falls(&f.ret, &nodes, &f.body, &f.base);
+        let mut code = Codegen::new(nodes);
+        code.falls = falls;
+        code.extending = f.owner.clone();
         let body = code.function_body(syms, f.ret.clone(), f.modifiers);
         syms.set_unsafe(outside);
         syms.pop_scope(); // the one of `visitor::work`
         syms.pop_scope();
         syms.set_concept_fn(None);
+        syms.leave_extension();
         syms.set_type_vars(before);
         kept(f, &methods, body)
     });
@@ -1013,7 +1060,8 @@ fn write(
     params: &[(String, CarlaType)],
     body: String,
 ) {
-    let args: Vec<_> = params.iter().map(|(n, ty)| (n.clone(), ty.to_morgana())).collect();
+    let mut args: Vec<_> = params.iter().map(|(n, ty)| (n.clone(), ty.to_morgana())).collect();
+    let body = crate::compiler::codegen::own_arguments(&mut args, body);
     let types = args.iter().map(|(_, ty)| ty.clone()).collect();
     syms.forwards.push(morgana::forward(ret.to_morgana(), symbol, types));
     morgana::function(out, ret.to_morgana(), symbol.into(), args, body);

@@ -1,0 +1,10 @@
+-- two names, still strict
+-- error: "You defined a as a int64 but was found int"
+..@import("basic");
+const io := @import("stdio");
+
+@_start
+int main = fn() {
+    int64 a = 5 as int;
+    0
+}

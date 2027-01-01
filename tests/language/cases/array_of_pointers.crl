@@ -1,0 +1,29 @@
+-- an array of pointers
+-- out: "7 1 7 16\n9 7\n7 9\n9 9\n0 1\n"
+..@import("basic");
+const io := @import("stdio");
+
+int sum = fn(.[int*; 2]* all) { all.*[0].* + all.*[1].* }
+.[int*; 2] swapped = fn(.[int*; 2] a) { .[int*; 2] { a[1], a[0] } }
+
+@_start
+int main = fn() {
+    let a := 1;
+    let b := 2;
+    let all := .[int*; 2] { &a, &b };
+    all[1].* = 7;
+    io.printf("% % % %\n", b, all[0].*, all[1].*, @sizeof(.[int*; 2]));
+    all[0] = &b;
+    let c := 9;
+    let i := 0;
+    all[i] = &c;
+    io.printf("% %\n", all[0].*, all[1].*);
+    let other := swapped(all);
+    io.printf("% %\n", other[0].*, other[1].*);
+    other[0] = all[0];
+    io.printf("% %\n", other[0].*, all[i].*);
+    all[1] = nil;
+    io.printf("% %\n", all[1] != nil, all[1] == nil);
+    _ = sum(&other);
+    0
+}

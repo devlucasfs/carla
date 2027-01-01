@@ -1,0 +1,14 @@
+-- defer a block
+-- out: "t=11 one 1\nt=2 9\n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+int f = fn(int n) { let t := 1; defer { t += 1; io.printf("t=% ", t); if n == 1 { d("one"); } } if n == 2 { return 9; } t = 10; n }
+
+@_start
+int main = fn() {
+    io.printf("%\n", f(1));
+    io.printf("%\n", f(2));
+    0
+}

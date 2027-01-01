@@ -640,6 +640,7 @@ fn read_register(syms: &mut Symbols, part: &[Context]) -> Result<Register, Strin
         _ => return Err(format!("`{name}` is a list with a size: `.[T; 4]`")),
     };
     ty.dim.clear();
+    let ty = ty.plain();
 
     let step = match it.next() {
         None => None,

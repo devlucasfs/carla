@@ -961,6 +961,11 @@ impl Symbols {
         self.exporting = false;
     }
 
+    /// Is it one of the functions that share a name? Norn only declares the name, and not each one of them.
+    pub fn is_overload(&self, symbol: &str) -> bool {
+        self.overloads.values().any(|all| all.len() > 1 && all.iter().any(|o| o.symbol == symbol))
+    }
+
     /// The overloads of `base`. If `base` is an alias, the ones of the original.
     pub fn overloads_of(&self, base: &str) -> Vec<Overload> {
         let real = self.canonical(base);

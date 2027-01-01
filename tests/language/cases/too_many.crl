@@ -1,0 +1,12 @@
+-- too many
+-- error: "`f` takes 1 argument(s), and got 2"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int a) { a }
+
+@_start
+int main = fn() {
+    io.printf("%\n", f(1, 2));
+    0
+}

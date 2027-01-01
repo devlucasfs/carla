@@ -1,0 +1,10 @@
+-- constexpr wrong
+-- error: "where a comparison should be"
+..@import("basic");
+const io := @import("stdio");
+
+@_start
+int main = fn() {
+    constexpr(runa: (os == Linux and) ) { io.print("a"); }
+    0
+}

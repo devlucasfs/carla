@@ -117,7 +117,7 @@ fn parse_body(body: &[Context], syms: &mut Symbols) -> Result<Vec<Node>, String>
             return Err("Only `using` and `fn` are allowed inside an extend block".into());
         };
 
-        if types::starts_with(&tk.kind) {
+        if types::starts_type(tk, &mut sub) {
             let node = declaration::work(tk, syms, &mut sub);
             if let Err(err) = node {
                 return Err(format!("Invalid declaration: {}", err));

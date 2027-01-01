@@ -25,7 +25,7 @@ use crate::{
             self,
             BinOP as Cmp,
             BitOp::{AND, LSH, OR, RSH, XOR},
-            Keywords::{As, Asm as AsmKw, Atomic, Fn as FnKw, If, Panic, Reg, RegOk, Syscall, Thread},
+            Keywords::{As, Asm as AsmKw, Atomic, Fn as FnKw, If, NoPanic, Panic, Reg, RegOk, Syscall, Thread},
             MathOp::{self, Minus},
             PBB::{Brace, Bracket, Paren},
             Token,
@@ -57,7 +57,7 @@ const DEFAULT_COUNT: &str = "ulong";
 const DEFAULT_STRING: &str = "string";
 const DEFAULT_TO_STRING: &str = "to_string";
 
-const BARE_SLICE: &str = "a bit slice `reg[KIND, target, .., lo..hi]` isn't a value: set it with `= 0b...` or read it with `.*` (a whole SIMD lane, without a range, is a value and needs neither)";
+const BARE_SLICE: &str = "a bit slice `reg[KIND, target, .., lo..hi]` isn't a value: set it with `=` or read it with `.*` (a whole SIMD lane, without a range, is a value and needs neither)";
 mod bp {
     pub const LOG_OR: (u8, u8) = (1, 2);
     pub const LOG_AND: (u8, u8) = (3, 4);
@@ -185,6 +185,8 @@ pub enum Expr {
     Var(String, CarlaType),
     Pointer(String, CarlaType),
     Call(String, Vec<Expr>, CarlaType),
+    /// `nopanic!(f(x))`: a call, and if it got to its end.
+    NoPanic(Box<Expr>, CarlaType),
     CallIndirect(Box<Expr>, Vec<Expr>, CarlaType),
     Syscall(u64, Vec<Expr>, CarlaType),
     /// `atomic! op(...)` or `thread! op(...)`: the instruction of Morgana, the type in the memory (when it
@@ -253,6 +255,7 @@ impl Expr {
             | Expr::Var(_, t)
             | Expr::Pointer(_, t)
             | Expr::Call(_, _, t)
+            | Expr::NoPanic(_, t)
             | Expr::CallIndirect(_, _, t)
             | Expr::Syscall(_, _, t)
             | Expr::Machine(_, _, _, t)
@@ -309,7 +312,7 @@ impl Expr {
                 Expr::Bits(b, _) => b.read.any(is),
                 Expr::Live(ptr, ..) => ptr.any(is),
                 Expr::CallIndirect(callee, args, _) => callee.any(is) || all(args),
-                Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => x.any(is),
+                Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) | Expr::NoPanic(x, _) => x.any(is),
                 Expr::Binary(_, l, r, _) => l.any(is) || r.any(is),
                 Expr::If(c, _) => c.cond.expr().any(is) || c.values().into_iter().any(|v| v.any(is)),
                 _ => false,
@@ -403,6 +406,9 @@ pub enum StepOp {
     Unary(UnOp, Operand),
     Binary(BinOp, Operand, Operand),
     Call(String, Vec<Operand>),
+    /// A call whose panics stop here. The name of the variable that says if there was none.
+    Guarded(String, Vec<Operand>, String),
+    Named(String),
     CallIndirect(Operand, Vec<Operand>),
     Syscall(u64, Vec<Operand>),
     Machine(String, Option<CarlaType>, Vec<Operand>),
@@ -525,6 +531,17 @@ fn lower(e: &Expr, out: &mut Vec<Step>) -> Operand {
             let a = lower_all(args, out);
             emit(out, t, StepOp::Call(n.clone(), a))
         }
+        Expr::NoPanic(call, t) => {
+            let Expr::Call(name, args, ret) = &**call else { unreachable!() };
+            let a = lower_all(args, out);
+            let ok = format!("ok{}", crate::utils::uuid::name_hex());
+            let value = emit(out, ret, StepOp::Guarded(name.clone(), a, ok.clone()));
+            let Some([_, flag]) = t.tuple_items().filter(|_| !is_void(ret)) else {
+                return emit(out, t, StepOp::Named(ok));
+            };
+            let went = emit(out, flag, StepOp::Named(ok));
+            emit(out, t, StepOp::Pack(vec![value, went]))
+        }
         Expr::CallIndirect(callee, args, t) => {
             let c = lower(callee, out);
             let a = lower_all(args, out);
@@ -593,7 +610,7 @@ fn is_int(m: &MorganaType) -> bool {
 
 fn is_ptr(t: &CarlaType) -> bool {
     t.levels > 0
-        || match &t.base {
+        || t.dim.is_empty() && match &t.base {
             Some(Base {
                 symbol: BType(MorganaType::Ptr),
                 ..
@@ -836,12 +853,14 @@ fn is_word(t: &CarlaType) -> bool {
 }
 
 fn check_fn_ref_target(id: &str, ret: &CarlaType) -> Result<(), String> {
-    if is_void(ret) || is_ptr(ret) || is_word(ret) {
+    // who calls it says what it gives (`fn f() as float64`), and can forget it. What is bigger than a register goes to a
+    // place that the caller makes, and there would be none
+    if ret.tuple_items().is_none() && !ret.is_opaque() {
         return Ok(());
     }
     Err(format!(
-        "can't take `::{id}`: it returns `{}`, and only functions returning `void`, a pointer or \
-         an integer of the pointer's size or of 64 bits can be turned into a `fn_ref`",
+        "can't take `::{id}`: it returns `{}`, that is bigger than a register. Give it the address of where to write it, \
+         as in `void {id} = fn({0}* to)`",
         ret.to_string()
     ))
 }
@@ -1731,9 +1750,7 @@ fn generic_array(ty: &CarlaType) -> Option<CarlaType> {
         return Some(g);
     }
 
-    let (mut elem, _) = array_like(ty)?;
-    elem.dim.insert(0, ANY_DIM);
-    Some(elem)
+    Some(array_like(ty)?.0.in_array(ANY_DIM))
 }
 
 /// The `N` handed to a function of `extend .[T; N]`, as a `ulong`:
@@ -1762,7 +1779,14 @@ fn array_len(syms: &Symbols, owner: &CarlaType) -> Result<Expr, String> {
 }
 
 fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
-    let ty = base.ty();
+    // the name of an array (`using A = .[int; 2];`) is indexed as the array
+    let ty = match base.ty() {
+        ty if !ty.dim.is_empty() => ty,
+        ty => match ty.shape() {
+            Some(types::Shape::Array { len, elem }) => elem.in_array(len),
+            _ => ty,
+        },
+    };
 
     // `p.*[i]` / `self.*[i]` / `a[i]` on an array (`.[T; N]` or `.[T; 3]`): the element is read
     // through a pointer to the first one. For a dynamic array (`N`) the length isn't known, so
@@ -1791,8 +1815,7 @@ fn make_index(base: Expr, index: Expr, syms: &Symbols) -> Result<Expr, String> {
             }
         };
 
-        let mut elem = ty.clone();
-        elem.dim.remove(0);
+        let elem = ty.item();
         let first = make_cast(ptr, elem.pointer_to(), syms)?;
         return make_index(first, index, syms);
     }
@@ -1853,15 +1876,14 @@ fn make_field_ptr(ptr: Expr, index: i128, syms: &Symbols) -> Result<Expr, String
     let address = if offset == 0 {
         ptr
     } else {
-        if matches!(ptr, Expr::Pointer(..)) {
-            return Err(
-                "`&variable -> i` isn't supported yet for i > 0; keep the pointer in a variable first"
-                    .into(),
-            );
-        }
+        // the address of a variable is a name, and not yet a number to add to
+        let (ptr, pty) = match ptr {
+            Expr::Pointer(..) => (make_cast(ptr, builtin(syms, "uint")?, syms)?, builtin(syms, "uint")?),
+            ptr => (ptr, pty.clone()),
+        };
         // the offset is already in bytes, so it must not be scaled by `make_ptr_offset`
         let bytes = Expr::Integer(offset, builtin(syms, DEFAULT_SYSCALL_RET)?);
-        Expr::Binary(BinOp::Add, Box::new(ptr), Box::new(bytes), pty.clone())
+        Expr::Binary(BinOp::Add, Box::new(ptr), Box::new(bytes), pty)
     };
 
     make_cast(address, field_ptr, syms)
@@ -1957,7 +1979,7 @@ fn big_literal(v: Big, syms: &Symbols) -> Result<Expr, String> {
 // first one keeps the plain symbol and the others get an `abi::overload_symbol` suffix.
 //
 // At a call site the arguments are parsed first and then matched against the overloads:
-//   * a name with a single function is not checked at all (same as before);
+//   * a name with a single function has the same rules, without anything to choose;
 //   * with more than one, each argument must be accepted WITHOUT `as` (see `arg_cost`) and
 //     the overload with the lowest total cost wins; a tie is an error;
 //   * the receiver (`self`) and the implicit `N` of `extend [T; N]` are not matched.
@@ -1976,6 +1998,9 @@ pub fn arg_cost(arg: &Expr, param: &CarlaType) -> Option<u32> {
 
     if got.to_string() == param.to_string() {
         return Some(0);
+    }
+    if got.is_same(param) {
+        return Some(1);
     }
 
     match arg {
@@ -2054,18 +2079,34 @@ fn describe_overload(label: &str, ov: &Overload) -> String {
     format!("{label}({}) -> {}", params.join(", "), ov.ret.to_string())
 }
 
-/// The arguments of a function without overloads, which aren't checked: only the ones that are a
-/// float, or go where one is expected. Its bits read as another type would be garbage.
-fn check_floats(label: &str, params: &[CarlaType], args: Vec<Expr>) -> Result<Vec<Expr>, String> {
+/// An array, or a pointer to one, is the tuple with as many values.
+pub fn same_shape(a: &CarlaType, b: &CarlaType) -> bool {
+    let flat = |ty: &CarlaType| CarlaType { levels: 0, ..ty.clone() }.as_tuple();
+    a.levels == b.levels && flat(a).is_same(&flat(b))
+}
+
+/// The arguments of a function without overloads: the same rules of the ones with them, and a clear error.
+fn check_args(label: &str, sig: &Signature, args: Vec<Expr>) -> Result<Vec<Expr>, String> {
+    let (wanted, given) = (sig.fixed.len(), args.len());
+    if given < wanted || (given > wanted && sig.variadic.is_none()) {
+        let least = if sig.variadic.is_some() { "at least " } else { "" };
+        return Err(format!("`{label}` takes {least}{wanted} argument(s), and got {given}"));
+    }
     args.into_iter()
         .enumerate()
         .map(|(i, arg)| {
-            let Some(param) = params.get(i) else {
+            let Some(param) = sig.fixed.get(i) else {
                 return Ok(arg);
             };
-            let adapts = is_float_ty(param) || wide_int(param).is_some() || matches!(arg, Expr::Name(_));
-            let arg = if adapts { adapt(arg, param)? } else { arg };
-            same_float(&arg.ty(), param).map_err(|e| format!("argument {} of `{label}`: {e}", i + 1))?;
+            let arg = adapt(arg, param).map_err(|e| format!("argument {} of `{label}`: {e}", i + 1))?;
+            // a text is the address of its bytes
+            let is_text = arg.ty().to_string() == "c_strz" && param.to_string() == "byte*";
+            // `.[int; 3] { ... }` is made as the tuple `|int, int, int|`
+            let is_array = same_shape(&arg.ty(), param);
+            if !is_text && !is_array && arg_cost(&arg, param).is_none() {
+                let (want, got) = (param.to_string(), arg.ty().to_string());
+                return Err(format!("argument {} of `{label}` has to be a `{want}`, and it's a `{got}`: use `as {want}` if that is what you mean", i + 1));
+            }
             Ok(arg)
         })
         .collect()
@@ -2099,17 +2140,15 @@ fn pick_overload(
 
     match all.len() {
         0 => {
-            let params = match syms.lookup(base) {
-                Some(ExternFunction(_, params) | UnfoldFunction(_, params)) => {
-                    Signature::new(params, false).fixed
-                }
-                _ => vec![],
+            let args = match syms.lookup(base) {
+                Some(ExternFunction(_, params) | UnfoldFunction(_, params)) => check_args(label, &Signature::new(params, false), args)?,
+                _ => args,
             };
-            return Ok((base.to_string(), ret, check_floats(label, &params, args)?));
+            return Ok((base.to_string(), ret, args));
         }
         1 => {
             syms.check_denied(&all[0].symbol, label)?;
-            let args = check_floats(label, &all[0].sig.fixed, args)?;
+            let args = check_args(label, &all[0].sig, args)?;
             return Ok((all[0].symbol.clone(), all[0].ret.clone(), args));
         }
         _ => {}
@@ -2294,7 +2333,7 @@ fn pack_typed(
         let nil_in_ptr = matches!(value, Expr::Nil) && is_ptr(elem);
         let (want, got) = (elem.to_string(), value.ty().to_string());
 
-        if want != got && !nil_in_ptr {
+        if !elem.is_same(&value.ty()) && !nil_in_ptr {
             return Err(format!(
                 "variadic argument {} of `{id}` must be a `{want}`, found `{got}` \
                  (no implicit conversion; use `as`)",
@@ -2524,7 +2563,7 @@ fn build_constructor(
         // a nested array value is a tuple too (see `as_tuple`)
         let (want, got) = (elem.as_tuple().to_string(), value.ty().to_string());
 
-        if want != got && !nil_in_ptr {
+        if !elem.is_same(&value.ty()) && !same_shape(&value.ty(), elem) && !nil_in_ptr {
             return Err(format!(
                 "value {} of `{}` must be a `{want}`, found `{got}` \
                  (no implicit conversion; use `as`)",
@@ -2572,6 +2611,7 @@ pub fn starts_with(kind: &TokenKind) -> bool {
             | Keyword(Atomic)
             | Keyword(Thread)
             | Keyword(Panic)
+            | Keyword(NoPanic)
             | Keyword(Reg)
             | Keyword(RegOk)
             | Keyword(FnKw)
@@ -2839,6 +2879,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             Keyword(Atomic) => self.atomic(),
             Keyword(Thread) => self.thread(),
             Keyword(Panic) => self.panic(token),
+            Keyword(NoPanic) => self.no_panic(),
             Keyword(Reg) => self.reg(false),
             Keyword(RegOk) => self.reg(true),
 
@@ -3059,12 +3100,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
 
         match sym {
-            Variable(_, _, true) | ExternFunction(..) => {}
-            UnfoldFunction(..) => {
-                return Err(format!(
-                    "can't take `::{label}`: `unfold` functions are expanded in place and have no address"
-                ))
-            }
+            // an `unfold` is a function that comes later: Norn writes one for each function of the file
+            Variable(_, _, true) | ExternFunction(..) | UnfoldFunction(..) => {}
             _ => return Err(format!("can't take `::{label}`: '{label}' isn't a function")),
         }
 
@@ -3106,7 +3143,19 @@ impl<'a, 'c> Parser<'a, 'c> {
 
         let args = self.arguments(&format!("fn {id}"))?;
         no_opaque(&format!("fn {id}"), &args)?;
-        let ret = builtin(self.syms, DEFAULT_VOID)?;
+        // `fn f(1) as int`: a `fn_ref` doesn't say what its function gives, and who calls it does
+        let ret = if self.at(&Keyword(As)) {
+            self.it.next();
+            let Some(token) = self.next_token() else {
+                return Err(format!("expected the type of what `fn {id}(...)` gives after the `as`"));
+            };
+            match types::work(token, self.syms, self.it)? {
+                Node::InternalType(ty) => ty,
+                _ => return Err(format!("expected the type of what `fn {id}(...)` gives after the `as`")),
+            }
+        } else {
+            builtin(self.syms, DEFAULT_VOID)?
+        };
         Ok(Expr::CallIndirect(Box::new(callee), args, ret))
     }
 
@@ -3325,12 +3374,40 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
 
         let ret = symbol_ty(&full, sym)?;
-        let args = self.arguments(&full)?;
+        let mut args = self.arguments(&full)?;
 
         let label = format!("{}.{member}", owner.to_string());
+        // a method with type parameters: its `self` is one more argument
+        if !self.syms.concept_fns_of(&full).is_empty() {
+            let mut all = args.clone();
+            if let Some(receiver) = &receiver {
+                all.insert(0, self_ref(receiver.clone(), by_temp)?);
+            }
+            if let Some(call) = concept_fn::call(&full, &label, &all, self.syms) {
+                return call;
+            }
+        }
+        // `other(self, 1)`, or `Point.other(&p, 1)`: a method called as a function, with its `self` (and the
+        // length, for an array of any size) written by who calls it
+        let by_hand = match (&receiver, self.syms.overloads_of(&full).first()) {
+            (None, Some(o)) if o.takes_self => 1 + (owner.dim.first() == Some(&ANY_DIM)) as usize,
+            (None, Some(_)) => (owner.dim.first() == Some(&ANY_DIM)) as usize,
+            _ => 0,
+        };
+        if args.len() < by_hand {
+            return Err(format!("`{label}` needs its `self`: `value.{member}(...)`, or `{label}(&value, ...)`"));
+        }
+        let own: Vec<Expr> = args.drain(..by_hand).collect();
+        if let (Some(this), true) = (own.first(), by_hand > (owner.dim.first() == Some(&ANY_DIM)) as usize) {
+            let want = owner.pointer_to();
+            if arg_cost(this, &want).is_none() {
+                return Err(format!("the `self` of `{label}` has to be a `{}`, and it's a `{}`", want.to_string(), this.ty().to_string()));
+            }
+        }
         let (full, ret, args) = pick_overload(self.syms, &full, &label, ret, args)?;
 
         let mut args = pack_variadic(self.syms, &full, args)?;
+        args.splice(0..0, own);
 
         if let Some(receiver) = receiver {
             let this = match bits::address(&receiver, self.syms)? {
@@ -3749,6 +3826,26 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// `panic!("text")`: the program ends here, unless a `nopanic!` function is on the way.
+    /// `nopanic!(f(x))`: a `|T, bool|`, with what the call gives and if it got to its end. One that gives nothing is
+    /// only the `bool`.
+    fn no_panic(&mut self) -> Result<Expr, String> {
+        let mut args = self.arguments("nopanic!")?;
+        let err = "`nopanic!(...)` expects one call of a function of Carla, as in `nopanic!(read(n))`";
+        let (Some(call), true) = (args.pop(), args.is_empty()) else {
+            return Err(err.into());
+        };
+        let Expr::Call(name, ..) = &call else { return Err(err.into()) };
+        if matches!(self.syms.lookup(name), Some(ExternFunction(..))) || call.ty().is_opaque() {
+            return Err(err.into());
+        }
+        let ok = builtin(self.syms, "bool")?;
+        let ty = match is_void(&call.ty()) {
+            true => ok,
+            false => CarlaType { tuple: vec![call.ty(), ok].into(), ..Default::default() },
+        };
+        Ok(Expr::NoPanic(Box::new(call), ty))
+    }
+
     fn panic(&mut self, token: &Token) -> Result<Expr, String> {
         let mut args = self.arguments("panic!")?;
         if args.len() != 1 {
@@ -3967,7 +4064,7 @@ fn check_asm_text(text: &str, count: usize) -> Result<(), String> {
 /// Calls run again when a place is read AND written (`p[f()] += 1`), so they're refused there.
 pub fn has_side_effects(e: &Expr) -> bool {
     match e {
-        Expr::Call(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) | Expr::Asm(..) | Expr::If(..) => true,
+        Expr::Call(..) | Expr::NoPanic(..) | Expr::CallIndirect(..) | Expr::Syscall(..) | Expr::Machine(..) | Expr::Asm(..) | Expr::If(..) => true,
         Expr::Unary(_, x, _) | Expr::Cast(x, _) | Expr::Deref(x, _) | Expr::TempRef(x, _) => {
             has_side_effects(x)
         }
@@ -3993,6 +4090,19 @@ fn place_name(place: &Expr) -> String {
 ///   type checks, literal adaptation and pointer arithmetic as any other expression.
 ///
 /// The type of the final value must be exactly the type of the place.
+/// What goes in some bits of a register: an integer of any type, or a bool.
+pub fn slice_value(value: Expr, ty: &CarlaType, syms: &Symbols) -> Result<Expr, String> {
+    let got = value.ty();
+    if got.to_string() != "bool" && !is_int_ty(&got) {
+        return Err(format!("the bits of a register are an integer or a `bool`, and not a `{}`", got.to_string()));
+    }
+    match value {
+        Expr::Integer(v, _) => Ok(Expr::Integer(v, ty.clone())),
+        value if got.is_same(ty) => Ok(value),
+        value => make_cast(value, ty.clone(), syms),
+    }
+}
+
 pub fn assignment(
     place: &Expr,
     op: Option<BinOp>,
@@ -4019,7 +4129,7 @@ pub fn assignment(
     let nil_in_ptr = matches!(value, Expr::Nil) && is_ptr(&ty);
 
     let (want, got) = (ty.to_string(), value.ty().to_string());
-    if want != got && !nil_in_ptr {
+    if !ty.is_same(&value.ty()) && !nil_in_ptr {
         return Err(format!(
             "can't assign a `{got}` to {}, which is a `{want}` (no implicit conversion; use `as`)",
             place_name(place)
@@ -4095,7 +4205,8 @@ pub fn work(
 }
 
 /// What a function returns isn't lost in silence: a statement that is only a call gets a warning, and
-/// `_ =` says that it's on purpose. The builtins (`@setfield(...);`) aren't functions of the program.
+/// `_ =` says that it's on purpose. The builtins (`@setfield(...);`) aren't functions of the program. A tuple with the note
+/// `ignore:"yes"` in a member is only for who wants to go on with it, as in `add_flag("x")::needed();`: it's never lost.
 /// `first` is the token it starts with. Was there something to say?
 pub fn warn_unused(value: &Compiled, first: &Token) -> bool {
     if matches!(&first.kind, Identifier(id) if id.starts_with('@')) {
@@ -4104,6 +4215,9 @@ pub fn warn_unused(value: &Compiled, first: &Token) -> bool {
     let Some((name, ty)) = value.expr().ignored_call() else {
         return false;
     };
+    if ty.member_by_note("ignore", "yes").is_some() {
+        return false;
+    }
     let ty = ty.to_string();
     super::warn(first, &format!("{name} returns a `{ty}` that nothing uses: ignore it with `_ = ...;`"));
     true
@@ -4177,9 +4291,31 @@ pub fn parse_expr_in(ctx: &[Context], syms: &mut Symbols) -> Result<Expr, String
     Ok(value)
 }
 
-/// `a, b, c` -> `[a, b, c]` (commas inside nested blocks don't split).
+/// `a, b, c` -> `[a, b, c]` (commas inside nested blocks don't split, nor the ones of a type: `|int, byte|`).
 pub fn split_args(body: &[Context]) -> Result<Vec<&[Context]>, String> {
-    split_commas(body)
+    let (mut parts, mut start, mut deep) = (Vec::new(), 0, 0usize);
+    for (i, c) in body.iter().enumerate() {
+        let Common(t) = c else { continue };
+        // a `|` where a type can start opens a tuple, and any other one closes it
+        let begins = i == start || matches!(&body[i - 1], Common(p) if p.kind == Comma || deep > 0 && p.kind == BitOperator(OR));
+        match t.kind {
+            BitOperator(OR) if begins => deep += 1,
+            BitOperator(OR) => deep = deep.saturating_sub(1),
+            Or => deep = deep.saturating_sub(2),
+            Comma if deep == 0 => {
+                if i == start {
+                    return Err("there is a `,` with nothing before it".into());
+                }
+                parts.push(&body[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < body.len() {
+        parts.push(&body[start..]);
+    }
+    Ok(parts)
 }
 
 /// (size, alignment) in bytes, the same rule `sizeof` uses.

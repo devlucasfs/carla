@@ -1,0 +1,12 @@
+-- defer block with return
+-- error: "can't have a `return`"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn() { defer { return 1; } 2 }
+
+@_start
+int main = fn() {
+    _ = f();
+    0
+}

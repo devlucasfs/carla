@@ -13,8 +13,8 @@ use crate::{
         scanner::{
             AssignOp, Keywords, PBB::Brace, Token,
             TokenKind::{
-                self, BinaryLiteral, CompoundAssign, Dec, Hexa, Identifier, Inc, Integer, Keyword,
-                Octal, Semi, Sign,
+                self, BinaryLiteral, CompoundAssign, Dec, Identifier, Inc, Keyword,
+                Semi, Sign,
             },
         },
         symbols::Symbols,
@@ -35,7 +35,7 @@ pub enum Target {
     /// The register at this address, only known when it runs.
     Live(Compiled, Access),
     /// Part of a location:
-    ///  * `reg[reg, ax, 64, 0..3] = 0b01;` only those bits, `value` is a binary literal;
+    ///  * `reg[reg, ax, 64, 0..3] = 0b01;` only those bits;
     ///  * `reg[vreg, ymm0, 256, u32, 5] = x + 1;` a whole SIMD lane, which is a value of the
     ///    lane's type and accepts any expression, compound operators, `++` and `--`.
     ///
@@ -117,53 +117,59 @@ fn bin_op(op: &AssignOp) -> BinOp {
 
 const EXPECTED: &str = "Expected `=`, a compound operator (`+=`...), `++` or `--` after the left side of an assignment. The left side must be a variable, `p.*`, `p[i]` or `reg[...]` (`raw + i` is a value, not a place: use `raw[i] = ...`)";
 
-const EXPECTED_SLICE: &str = "A `reg[KIND, .., lo..hi]` bit slice is set with `=` and a binary literal, e.g. `reg[reg, ax, 64, 0..3] = 0b01;` (compound operators, `++` and `--` aren't allowed on a bit slice; a whole SIMD lane is a value and accepts them)";
+const EXPECTED_SLICE: &str = "Expected `=`, a compound operator, `++` or `--` after the bits of a register: `reg[reg, ax, 64, 0..3] = 0b01;";
 
 /// A slice that covers exactly one SIMD lane is a value of the lane's type, not a bit field.
 // fn is_whole_lane(loc: &Loc, slice: &Slice) -> bool {
 //     matches!(&loc.lane, Some(lane) if slice.width == lane.ty.bits)
 // }
 
-/// `reg[..., lo..hi] = 0b...;`: only `=` with a binary literal that fits in the slice.
+/// `reg[..., lo..hi] = 0b...;`: the other bits stay as they are. Of a value that isn't known here, only the
+/// bits that fit go in.
 fn assign_slice(
     loc: &Loc,
     slice: Slice,
     ty: &CarlaType,
+    syms: &mut Symbols,
     it: &mut ContextIterator<'_>,
 ) -> Result<Node, String> {
     // setting some bits reads the old value, replaces them and writes it back
     loc.check_modify()?;
 
-    match it.next() {
-        Some(Common(tk)) if tk.kind == Sign => {}
-        _ => return Err(EXPECTED_SLICE.into()),
-    }
-
-    let (value, digits) = match it.next() {
-        Some(Common(tk)) => match &tk.kind {
-            BinaryLiteral(v, digits) => (*v, *digits),
-            Integer(_) | Hexa(_) | Octal(_) => {
-                return Err(
-                    "a slice can only be set with a binary literal (`0b...`), e.g. `= 0b01`".into(),
-                )
-            }
-            _ => return Err(EXPECTED_SLICE.into()),
-        },
+    let read = Expr::RegSliceGet(loc.clone(), slice, ty.clone());
+    let op = match it.next() {
+        Some(Common(tk)) => tk.kind.clone(),
         _ => return Err(EXPECTED_SLICE.into()),
     };
-
-    if digits > slice.width {
-        return Err(format!(
-            "the binary literal has {digits} digits but the slice is only {} bit{} wide",
-            slice.width,
-            if slice.width == 1 { "" } else { "s" }
-        ));
+    let literal = match it.peek() {
+        Some(Common(Token { kind: BinaryLiteral(_, digits), .. })) => Some(*digits),
+        _ => None,
+    };
+    let value = match &op {
+        Sign => expressions::parse(syms, it)?,
+        CompoundAssign(op) => expressions::assignment(&read, Some(bin_op(op)), syms, it)?,
+        Inc => expressions::step(&read, true, syms)?,
+        Dec => expressions::step(&read, false, syms)?,
+        _ => return Err(EXPECTED_SLICE.into()),
+    };
+    let bits = format!("{} bit{} wide", slice.width, if slice.width == 1 { "" } else { "s" });
+    // the zeros at the left of a `0b0011` say how many bits you think that there are
+    if let (Some(digits), true, Expr::Integer(..)) = (literal, op == Sign, value.expr()) {
+        if digits > slice.width {
+            return Err(format!("the binary literal has {digits} digits but the slice is only {bits}"));
+        }
     }
+    if let (Sign, Expr::Integer(v, _)) = (&op, value.expr()) {
+        if *v < 0 || (slice.width < 63 && *v >> slice.width != 0) {
+            return Err(format!("{v} doesn't fit: the slice is only {bits}"));
+        }
+    }
+    let value = expressions::slice_value(value.expr().clone(), ty, syms)?;
 
     Ok(Node::Assign(Assign {
         target: Target::RegSlice(loc.clone(), slice),
         ty: ty.clone(),
-        value: Compiled::from_expr(Expr::Integer(value, ty.clone())),
+        value: Compiled::from_expr(value),
     }))
 }
 
@@ -218,7 +224,7 @@ pub fn parse(
             return if loc.is_whole_lane(sl) {
                 assign_lane(loc, *sl, ty, syms, it)
             } else if matches!(place, Expr::RegSlice(..)) {
-                assign_slice(loc, *sl, ty, it)
+                assign_slice(loc, *sl, ty, syms, it)
             } else {
                 Err(EXPECTED.into())
             };

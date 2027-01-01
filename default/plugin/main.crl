@@ -1,0 +1,44 @@
+..@import("plugin");
+..@import("stdio");
+
+-- Who this plugin is. The order doesn't matter, and the first four are needed.
+!!CONFIG {
+    name: "PLUGIN_NAME",
+    reason: "What it is for, in a line",
+    version: "1.0",
+    author: "Your name",
+
+    -- These can stay out
+    license: "MIT",
+    -- site: "https://github.com/you/PLUGIN_NAME",
+    -- contact: "you@example.com",
+    -- notes: "Anything else that who uses it has to know",
+}
+
+-- `carla PLUGIN_NAME ana --times 3`. What it gives is how it ended: 0 is well.
+int greet = fn(plugin carla) {
+    let who := carla.arg(0);
+    for let i : 0..carla.number("times") {
+        if carla.has("loud") { printf("HELLO, %!!!\n", who); } else { printf("hello, %!\n", who); }
+    }
+    0
+}
+
+-- `carla build --quick`, or any other command of carla: it is called before it.
+int quick = fn(plugin carla) {
+    if carla.set_flag("cpu", "native") { carla.note("PLUGIN_NAME: only for this processor"); }
+    0
+}
+
+-- What there is. Carla reads the flags, says what is wrong in them, and makes the `--help` from this.
+void setup = fn(plugin carla) {
+    let hello := carla.add_command("PLUGIN_NAME", "Says hello", ::greet);
+    hello.add_arg("who", "Who gets it")::otherwise("world");
+    hello.add_flag("loud", "l", "In big letters");
+    hello.add_flag("times", "t", "How many times")::number(1, 10)::otherwise("1");
+    hello.example("carla PLUGIN_NAME ana --times 3");
+
+    carla.add_trick("quick", "The program uses all that this processor has", ::quick);
+}
+
+PLUGIN(setup)

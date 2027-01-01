@@ -1,0 +1,14 @@
+-- id for price
+-- error: "has to be a `Price`, and it's a `Id`"
+..@import("basic");
+const io := @import("stdio");
+
+using Id = int; using Price = int;
+int f = fn(Price p) { p as int }
+
+@_start
+int main = fn() {
+    let i := 3 as Id;
+    io.printf("%\n", f(i));
+    0
+}

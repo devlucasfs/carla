@@ -1,35 +1,82 @@
+' The project: what is built, for which machines, and with what. Every command of `carla` reads it.
+'
+' A line that starts with ' is a comment. Here, the fields that start with one are the ones that you may need: take the
+' ' out, and they work. Each field of @target is also a flag, and what you write in the command wins:
+'
+'     carla build                          as it is here
+'     carla build --main src/other.crl     the same, with another main file
+'     carla help                           all the commands, with their flags
+
 @target
-' Specify the file who your entrypoint is in.
+
+' ------------------------------------------------------------------ the program
+
+' The file where the program starts. The other files come by its `@import`s: there is no list of them.
 main: "src/main.crl"
 
-' The .lua file must contain the definitions—evaluated at compile
-' time—that will be used to cross-compile the same codebase, by
-' enabling or disabling the inclusion of specific blocks of code.
+' What a `constexpr(runa: ...)` knows when it chooses a part of the code: the names of the systems and of the
+' processors, and what you add to it. It is Lua, and it runs when the program is built.
 constexpr: "core/constexpr.lua"
 
-' List all the targets you want to build your Carla program for.
+' ------------------------------------------------------------------ the machines
+
+' What is built: one for each item, in target/<machine>/<output>/.
 '
-' Each entry specifies a target platform and architecture to compile for.
-' For example, "avr_atmega328p" targets the ATmega328P microcontroller.
+'     "auto"              this machine, with all that its processor has. It may not run in an older one
+'     "x86_64-linux"      "aarch64-linux"     "aarch64-android"
+'     "x86_64-windows"    "aarch64-windows"   "aarch64-darwin" (macOS)
+'     "wasm64-web"        a page for the browser
+'     "avr_atmega328p"    an Arduino Uno
+'     "xtensa_lx6"        an ESP32 (an ESP32-S3 is "xtensa_lx7", with the `mcu` below as "esp32s3")
+'     "llvm"              the others, as an STM32. The machine goes in the command: --larch:stm32f103
 '
-' Use "auto" to automatically detect the operating system and architecture
-' of the machine currently running the compiler, and build for that target.
-' This is useful when you simply want a native build for your current system.
-' It uses everything that this processor has, and may not run in an older
-' one. For a program that runs in any of them, write the target by its name,
-' or add `cpu: "baseline"` here.
+' An item can say more than its machine:
 '
-' You can specify multiple targets to cross-compile the same codebase
-' for different platforms in a single build.
+'     artifacts: [
+'         "auto",
+'         { target: "x86_64-linux", outputs: [ "native-bin", "shared-object" ] },
+'         { target: "wasm64-web", libs: [ "shared:carla-ui" ] }
+'     ]
+'
+'     outputs   "native-bin" is a program (when nothing is said), "shared-object" is a .so or a .dll, and
+'               "static-archive" is a .a. In a library, C only sees the functions with `export`
+'     libs      the libraries of this one. The `libs` below, when it's there, is used in the place of it
 artifacts: [ "auto" ]
 
-@precompiler
-' Carla ships with a built-in precompiler that handles the
-' language's native preprocessing features. It is always enabled
-' and cannot be disabled.
+' The processor of an x86_64: "native" is the one of this machine, as in "auto", and "baseline" is any of them. For a
+' program that you give to others, use "baseline" or write the machine by its name.
+' cpu: "baseline"
+
+' ------------------------------------------------------------------ the libraries
+
+' The ones to link, with a comma between them. "shared:foo" is libfoo.so (or foo.dll, and foo.js in the web), and
+' "static:foo" is libfoo.a. They are looked for in ./libs, and then in ~/.carla/shared.
 '
-' Configure an additional precompiler below to extend the native
-' preprocessing pipeline with extra capabilities. `norn` is the
-' default extension, but you may replace it with any compatible
-' implementation.
+' `carla pkg -i author@library` installs one and writes it here by itself.
+' libs: "shared:foo,static:bar"
+
+' ------------------------------------------------------------------ the boards
+
+' The board, for a microcontroller: "arduino", "esp32", "esp32s3"...
+' mcu: "esp32"
+
+' For `carla upload`, when it can't choose alone: the serial port, its speed, and the program that writes.
+' device: "/dev/ttyUSB0"
+' baudrate: "115200"
+' tool: "esptool"
+
+' ------------------------------------------------------------------ one more set of values
+
+' With `--platform:web`, the flags that you don't write come from @web, and not from @target. `artifacts` is always the
+' one of @target, so the machine goes in the command: carla build -t wasm64-web --platform:web
+'
+' @web
+' main: "src/web.crl"
+' constexpr: "core/constexpr.lua"
+' libs: "shared:carla-ui"
+
+' Any value can also be calculated: env("HOME"), if(a, b, c), format("{}", x)... All of them are in the docs of Eva.
+
+' The macros (`@define`, `@match`, `@for`) are of Norn, that comes with Carla and is always on.
+@precompiler
 name: "norn"

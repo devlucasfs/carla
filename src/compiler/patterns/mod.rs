@@ -18,6 +18,7 @@ pub mod concept_fn;
 pub mod conditional;
 pub mod constant;
 pub mod binding;
+pub mod flow;
 pub mod for_loop;
 pub mod while_loop;
 pub mod import;
@@ -341,7 +342,7 @@ fn statement(
         );
     }
 
-    if types::starts_with(&token.kind) {
+    if types::starts_type(token, iterator) {
         try_pattern!(
             iterator,
             errors,
@@ -400,6 +401,15 @@ fn statement(
                 errors,
                 "Constexpr parser",
                 constexpr::work(token, syms, iterator)
+            );
+        }
+
+        Keyword(Let | crate::compiler::scanner::Keywords::Var) if binding::opens(iterator) => {
+            try_pattern!(
+                iterator,
+                errors,
+                "Binding parser",
+                binding::statement(syms, iterator, token.kind == Keyword(Let))
             );
         }
 

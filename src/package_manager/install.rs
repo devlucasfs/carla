@@ -9,7 +9,7 @@ use colorize::AnsiColor;
 
 use crate::{
     commands::build::Build,
-    package_manager::Provider,
+    package_manager::{Provider, setup},
     utils::{compiler_outputs::CompilerOutputs, sys},
 };
 
@@ -204,10 +204,17 @@ fn copy_artifacts(
     Ok(copied)
 }
 
+/// What the project has to ask for in its `libs`. A library of the web is a file of JavaScript, and a `shared` too.
+fn what_to_link(folder: &Path, package: &str) -> Option<&'static str> {
+    let has = |extension: &str| folder.join(library_name(package, extension)).is_file() || folder.join(format!("{package}.{extension}")).is_file();
+    if ["so", "dll", "dylib", "js"].iter().any(|e| has(e)) { Some("shared") } else if has("a") || has("lib") { Some("static") } else { None }
+}
+
 pub fn service(
     package: String,
     provider_literal: String,
     global: bool,
+    set_up: bool,
 ) {
     let (_, package_name) = Provider::parse(&package);
 
@@ -260,7 +267,9 @@ pub fn service(
         CompilerOutputs::log("No shared or static library artifacts were found.");
     }
 
-    match install_header(&path, &headers, package_name) {
+    let header = install_header(&path, &headers, package_name);
+    let has_header = matches!(header, Ok(true));
+    match header {
         Ok(true) if global => println!("\nImport it with {}", format!("@import(\"{package_name}.h\")").cyan()),
         Ok(true) => CompilerOutputs::log(format!("Header in libs/{package_name}.h.crl")),
         Ok(false) => CompilerOutputs::log(format!("{package} has no {HEADER}, so there is no header to import.")),
@@ -271,6 +280,11 @@ pub fn service(
         "\n{}",
         format!("Installed {package} ({copied} artifact(s))").green()
     );
+
+    if set_up {
+        let project = env::current_dir().unwrap_or_default();
+        setup::run(&project, &setup::Package { name: package_name, kind: what_to_link(&destination, package_name), header: has_header, global });
+    }
 }
 
 #[cfg(test)]

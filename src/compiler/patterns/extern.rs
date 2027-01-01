@@ -18,6 +18,25 @@ pub enum Extern {
     Func(Box<CarlaType>, Vec<Arg>, String),
 }
 
+/// A number of more than 64 bits goes to C as the ABI of each system says. Where Morgana doesn't do it, it's an error and not
+/// another number.
+fn check_wide(decl: &CarlaType, args: &[Arg]) -> Result<(), String> {
+    use crate::{cbinds::Runa, morgana::MorganaType::{Float, Integer, UInteger}};
+    for ty in std::iter::once(decl).chain(args.iter().map(|a| &*a.ty)) {
+        let float = crate::compiler::patterns::expressions::is_wide_float(ty);
+        let integer = matches!(ty.to_morgana(), Integer(bits) | UInteger(bits) if bits > 64);
+        debug_assert!(!matches!(ty.to_morgana(), Float(bits) if bits > 64) || float);
+        if float || integer && !Runa::constexpr("arch == x86_64 and os == Linux") {
+            return Err(format!(
+                "a `{0}` can't go to C by its value{1}: declare it as `{0}*`, and give its address",
+                ty.to_string(),
+                if float { "" } else { " in this target" }
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn work(
     _: &Token,
     syms: &mut Symbols,
@@ -67,6 +86,7 @@ pub fn work(
         ));
     };
 
+    check_wide(decl_t, &func.args)?;
     syms.push(
         decl.identifier.clone(),
         ExternFunction(decl_t.clone(), func.args.clone()),

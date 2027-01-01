@@ -1,0 +1,12 @@
+-- fn_ref of a tuple
+-- error: "bigger than a register"
+..@import("basic");
+const io := @import("stdio");
+
+|int, int| two = fn(int a) { a, a + 1 }
+
+@_start
+int main = fn() {
+    let t := ::two;
+    0
+}

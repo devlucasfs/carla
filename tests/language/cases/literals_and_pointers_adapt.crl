@@ -1,0 +1,14 @@
+-- literals and pointers adapt
+-- out: "203\n6\n"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(ulong a, float64 b, generic_ptr c, byte* d, uint8 e) { .(a as int) + b as int + e as int }
+
+@_start
+int main = fn() {
+    let x := 4;
+    io.printf("%\n", f(1, 2, &x, "t", 200));
+    io.printf("%\n", f(1, 2.5, nil, nil, 3));
+    0
+}

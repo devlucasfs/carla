@@ -1,0 +1,12 @@
+-- common global names
+-- out: "99 1.5 x 97\n"
+..@import("basic");
+const io := @import("stdio");
+
+our const c := 99; our const i := 98; our const total := 97; our const size := 5; our const text := 6; our const p := 3; our const n := 4; our const out := 1; our const k := 2;
+
+@_start
+int main = fn() {
+    io.printf("% % % %\n", c, 1.5, "x", total);
+    0
+}

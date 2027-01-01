@@ -15,6 +15,8 @@ impl CarlaType {
         let mut out = if !self.tuple.is_empty() {
             let inner: Vec<String> = self.tuple.iter().map(|t| t.abi_name()).collect();
             format!("T_{}_E", inner.join("_"))
+        } else if let Some(pointer) = self.pointer_inside() {
+            pointer.abi_name()
         } else if let Some(base) = &self.base {
             base.id.clone()
         } else {

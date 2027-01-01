@@ -1,0 +1,13 @@
+-- an array of pointers isn't a pointer to an array
+-- error: "has to be a `int*[2]*`"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(.[int*; 2]* all) { 1 }
+
+@_start
+int main = fn() {
+    let x := .[int; 2] { 1, 2 };
+    _ = f(&x);
+    0
+}

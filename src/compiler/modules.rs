@@ -930,6 +930,12 @@ impl Symbols {
         let mut found = self.modules.nearest(file, false, of)?;
         let mut different = HashSet::new();
         found.retain(|(_, symbol)| different.insert(*symbol));
+        // Norn declares the functions of a `constexpr` that wasn't chosen too, as the ones of another board: one that
+        // is only declared isn't what somebody means when another one is there
+        let is_made = |symbol: &str| !self.overloads_of(symbol).is_empty();
+        if found.len() > 1 && found.iter().any(|(_, symbol)| is_made(symbol)) {
+            found.retain(|(_, symbol)| is_made(symbol));
+        }
         Some(found)
     }
 

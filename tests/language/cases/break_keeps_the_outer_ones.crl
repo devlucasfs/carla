@@ -1,0 +1,14 @@
+-- break keeps the outer ones
+-- out: "deep in deep in after out \n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+void f = fn() { defer d("out"); let n := 0; while true { defer d("in"); { } while true { defer d("deep"); break; } n++; if n == 2 { break; } } d("after"); }
+
+@_start
+int main = fn() {
+    f();
+    io.println("");
+    0
+}

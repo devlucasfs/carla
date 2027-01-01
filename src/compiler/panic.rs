@@ -24,6 +24,8 @@ pub const PENDING: &str = ";?";
 pub const CALLED: &str = ";?call ";
 /// `;?panic text, place`
 pub const RAISE: &str = ";?panic";
+/// Before a call, in `nopanic!(f(x))`: `;catch ok`, the variable that says if it got to its end.
+pub const CATCH: &str = ";catch ";
 /// The first line of a `nopanic!` function.
 pub const ROOT: &str = ";nopanic\n";
 
@@ -68,6 +70,12 @@ impl<'a> Function<'a> {
 
     fn calls(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.body.iter().filter_map(|l| l.strip_prefix(";try "))
+    }
+
+    /// What it calls in a `nopanic!(...)`.
+    fn guarded(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let after = self.body.iter().skip(1);
+        self.body.iter().zip(after).filter(|(l, _)| l.starts_with(CATCH)).filter_map(|(_, l)| Some(callee(l)?.1))
     }
 }
 
@@ -130,10 +138,26 @@ pub fn finish(code: String) -> String {
         }
     }
 
+    // a `nopanic!` function never panics, but there can be something that it stops
+    let stops: HashSet<&str> = functions
+        .iter()
+        .filter(|f| f.is_root() && (f.body.contains(&";panic") || f.calls().any(|c| panics.contains(c))))
+        .map(|f| f.name)
+        .collect();
+    let watched = |name: &str| panics.contains(name) || stops.contains(name);
+
     // what the `nopanic!` functions reach
     let mut twins: Vec<usize> = vec![];
     let mut next: Vec<usize> = (0..functions.len()).filter(|i| functions[*i].is_root()).collect();
     let mut seen: HashSet<usize> = next.iter().copied().collect();
+    for name in functions.iter().flat_map(|f| f.guarded()).filter(|name| watched(name)) {
+        let Some(to) = by_name.get(name) else { continue };
+        if seen.insert(*to) {
+            next.push(*to);
+        } else if functions[*to].is_root() && !twins.contains(to) {
+            twins.push(*to);
+        }
+    }
     let mut by_address = vec![];
     while let Some(i) = next.pop() {
         let f = &functions[i];
@@ -172,9 +196,9 @@ pub fn finish(code: String) -> String {
         let f = &functions[current];
         current += 1;
         if f.is_root() {
-            write(&mut out, f, &panics, true);
+            write(&mut out, f, &panics, &watched, true);
         } else {
-            plain(&mut out, f, hook);
+            plain(&mut out, f, hook, &watched);
         }
         lines.by_ref().find(|l| *l == "}");
         out += "}\n";
@@ -183,7 +207,7 @@ pub fn finish(code: String) -> String {
         let f = &functions[i];
         let comma = if f.params.is_empty() { "" } else { ", " };
         out += &format!("\n{} {}{TWIN}({}{comma}ptr) {{\n", f.ret, f.name, f.params);
-        write(&mut out, f, &panics, false);
+        write(&mut out, f, &panics, &watched, false);
         out += "}\n";
     }
     out
@@ -217,14 +241,20 @@ fn check_addresses(
 }
 
 /// The function when a panic ends the program.
-fn plain(out: &mut String, f: &Function, hook: bool) {
+fn plain(out: &mut String, f: &Function, hook: bool, watched: &dyn Fn(&str) -> bool) {
     let mut skip = false;
+    let mut ok = None;
     for line in &f.body {
+        if let (false, Some(ok)) = (skip, ok.take()) {
+            guard(out, line, ok, watched);
+            continue;
+        }
         match *line {
             ";panic" => {}
             ";caught" => skip = true,
             ";end" => skip = false,
             _ if skip => {}
+            l if l.starts_with(CATCH) => ok = l.strip_prefix(CATCH),
             l if l.starts_with(";try ") => skip = true,
             l => {
                 if let Some(args) = l.strip_prefix(";hook ") {
@@ -240,8 +270,24 @@ fn plain(out: &mut String, f: &Function, hook: bool) {
     }
 }
 
+/// A call with a flag of its own. What can't panic always gets to its end.
+fn guard(out: &mut String, call: &str, ok: &str, watched: &dyn Fn(&str) -> bool) {
+    match callee(call).filter(|(_, name)| watched(name)) {
+        Some((at, name)) => {
+            let args = call[at + name.len() + 1..].trim_end_matches(')');
+            let comma = if args.is_empty() { "" } else { ", " };
+            *out += &format!(
+                "{ok}_here = alloc u8\nstore {ok}_here 0\n{ok}_at = ptr_to {ok}_here\n\
+                 {}{name}{TWIN}({args}{comma}{ok}_at)\n{ok}_was = load {ok}_here\n{ok} = eq {ok}_was, 0\n",
+                &call[..at]
+            );
+        }
+        None => *out += &format!("{call}\n{ok}_here = alloc u8\nstore {ok}_here 1\n{ok} = load {ok}_here\n"),
+    }
+}
+
 /// The function when a panic returns. A `root` has the flag, and the others receive its address.
-fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
+fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, watched: &dyn Fn(&str) -> bool, root: bool) {
     let names = f.body.first().filter(|l| l.starts_with("@_ :"));
     match (names, root) {
         (Some(names), true) => *out += &format!("{names}\n"),
@@ -258,7 +304,12 @@ fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
 
     let mut skip = false;
     let mut after = None; // the label after the region of a call
+    let mut ok = None;
     for line in f.body.iter().skip(names.is_some() as usize) {
+        if let (false, Some(ok)) = (skip, ok.take()) {
+            guard(out, line, ok, watched);
+            continue;
+        }
         match *line {
             ";nopanic" => {}
             ";panic" => skip = true,
@@ -274,6 +325,7 @@ fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
                 }
             }
             _ if skip => {}
+            l if l.starts_with(CATCH) => ok = l.strip_prefix(CATCH),
             l if l.starts_with(";try ") => {
                 skip = !panics.contains(&l[5..]);
                 if !skip {

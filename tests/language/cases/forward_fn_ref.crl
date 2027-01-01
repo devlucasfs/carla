@@ -1,0 +1,14 @@
+-- forward fn_ref
+-- out: "later 7\n"
+..@import("basic");
+const io := @import("stdio");
+
+void run = fn(fn_ref f) { fn f(7); }
+void a = fn() { run(::later); }
+void later = fn(int n) { io.printf("later %\n", n); }
+
+@_start
+int main = fn() {
+    a();
+    0
+}

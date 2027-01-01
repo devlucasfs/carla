@@ -3,11 +3,13 @@ use crate::compiler::nesting::Context;
 pub struct ContextIterator<'a> {
     ctx: &'a [Context],
     index: usize,
+    /// Of a `||`, that is one word, the first `|` was already used: it closed a tuple inside of another one.
+    pub half: bool,
 }
 
 impl<'a> ContextIterator<'a> {
     pub fn new(ctx: &'a [Context], index: usize) -> Self {
-        Self { ctx, index }
+        Self { ctx, index, half: false }
     }
 
     pub fn next(&mut self) -> Option<&'a Context> {

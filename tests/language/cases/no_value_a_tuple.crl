@@ -1,0 +1,13 @@
+-- no value, a tuple
+-- out: "0 0\n"
+-- warning: "can end here without a value"
+..@import("basic");
+const io := @import("stdio");
+
+|int, int| f = fn(int a) { if a == 1 { return 5, 6; } }
+
+@_start
+int main = fn() {
+    if let a, b := f(2); true { io.printf("% %\n", a, b); }
+    0
+}

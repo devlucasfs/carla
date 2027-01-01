@@ -1,0 +1,12 @@
+-- defer block in a loop
+-- out: "t 0,2,4,\n"
+..@import("basic");
+const io := @import("stdio");
+
+void d = fn(c_strz s) { io.print(s); io.print(" "); }
+
+@_start
+int main = fn() {
+    for let i : 0..3 { let k := i * 2; defer { io.printf("%,", k); } if i == 1 { continue; } if i == 2 { break; } d("t"); } io.println("");
+    0
+}

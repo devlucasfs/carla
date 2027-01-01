@@ -105,6 +105,7 @@ pub fn service(
         });
     }
 
-    // Re-use the real install implementation
-    install::service(package, provider_literal, global);
+    // Re-use the real install implementation. The project was set up when it was installed: what its owner
+    // changed after that stays
+    install::service(package, provider_literal, global, false);
 }

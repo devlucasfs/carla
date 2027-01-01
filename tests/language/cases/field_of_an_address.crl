@@ -1,0 +1,15 @@
+-- field of an address
+-- out: "1 7 9\n"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int `id:"a"`, int `id:"b"`, byte `id:"c"`|;
+
+@_start
+int main = fn() {
+    let p := P { 1, 2, 3 };
+    @field(&p, "id", "b") = 7;
+    @field(&p, 2) = 9;
+    io.printf("% % %\n", @field(&p, "id", "a"), @field(&p, 1), @field(&p, "id", "c"));
+    0
+}

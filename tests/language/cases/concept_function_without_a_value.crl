@@ -1,0 +1,17 @@
+-- concept function without a value
+-- out: "3 0\n"
+-- warning: "can end here without a value"
+..@import("basic");
+const io := @import("stdio");
+
+concept Num = T where (int) T.num();
+extend int { int num = fn(self) { self.* } }
+extend bool { int num = fn(self) { if self.* : 100 else 0 } }
+using P = |int|;
+int f = fn<T: Num>(T x, int n) { n += 1; if x.num() == n { return 3; } }
+
+@_start
+int main = fn() {
+    io.printf("% %\n", f(5, 4), f(5, 5));
+    0
+}

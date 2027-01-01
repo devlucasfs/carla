@@ -1,0 +1,12 @@
+-- text for int
+-- error: "has to be a `int`, and it's a `c_strz`"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int p) { 7 }
+
+@_start
+int main = fn() {
+    io.printf("%\n", f("text"));
+    0
+}

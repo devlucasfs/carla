@@ -1,0 +1,17 @@
+-- bits of a register
+-- out: "355\n"
+..@import("basic");
+const io := @import("stdio");
+
+@_start
+int main = fn() {
+    let v := 5;
+    reg[reg, r12, 64] = 0;
+    reg[reg, r12, 64, 4..8] = v;
+    reg[reg, r12, 64, 0..2] = 3;
+    reg[reg, r12, 64, 8..=8] = v > 2;
+    reg[reg, r12, 64, 4..8] += 1;
+    let got := reg[reg, r12, 64];
+    io.printf("%\n", got);
+    0
+}

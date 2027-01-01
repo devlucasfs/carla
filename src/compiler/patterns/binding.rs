@@ -11,6 +11,7 @@ use crate::compiler::{
     },
     iterator::ContextIterator,
     nesting::Context::Common,
+    node::Node,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,12 +35,32 @@ pub fn peek(it: &mut ContextIterator<'_>) -> Option<bool> {
     }
 }
 
+/// Is it `a, b := ...`, after the `let` or the `var` of a statement?
+pub fn opens(it: &mut ContextIterator<'_>) -> bool {
+    matches!(it.peek(), Some(Common(tk)) if matches!(tk.kind, Identifier(_) | Wild))
+        && matches!(it.peek_nth(1), Some(Common(tk)) if tk.kind == Comma)
+}
+
+/// `let a, b := value;`: the names live until the end of the block.
+pub fn statement(syms: &mut Symbols, it: &mut ContextIterator<'_>, scoped: bool) -> Result<Node, String> {
+    if !syms.is_local() {
+        return Err("a tuple is only opened inside of a function".into());
+    }
+    let mut binding = names_and_value(syms, it, scoped)?;
+    // in this block, and not in one of its own
+    binding.scoped = false;
+    crate::compiler::builtin::destruct::nothing(binding, syms)
+}
+
 pub fn work(syms: &mut Symbols, it: &mut ContextIterator<'_>) -> Result<Binding, String> {
     let Some(scoped) = peek(it) else {
         return Err("Expected `let` or `var`".into());
     };
     it.next();
+    names_and_value(syms, it, scoped)
+}
 
+fn names_and_value(syms: &mut Symbols, it: &mut ContextIterator<'_>, scoped: bool) -> Result<Binding, String> {
     let mut names: Vec<Option<String>> = vec![];
     let mut tokens = vec![];
     loop {

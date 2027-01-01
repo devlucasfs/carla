@@ -85,7 +85,7 @@ pub fn run(args: &Args, syms: &mut Symbols) -> Result<Node, String> {
 }
 
 /// `if var ...; false {}`
-fn nothing(init: binding::Binding, syms: &mut Symbols) -> Result<Node, String> {
+pub fn nothing(init: binding::Binding, syms: &mut Symbols) -> Result<Node, String> {
     let cond = Compiled::from_expr(expressions::bool_value(false, syms)?);
 
     Ok(Node::Conditional(Conditional {

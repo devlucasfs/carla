@@ -1,0 +1,17 @@
+-- an array in a tuple
+-- out: "4 4 50 6 9 40\n"
+..@import("basic");
+const io := @import("stdio");
+
+using A = |int, .[int; 3], byte|;
+A make = fn(int n) { A { n, .[int; 3] { n, n + 1, n + 2 }, 9 as byte } }
+
+@_start
+int main = fn() {
+    let a := make(4);
+    let q := &a;
+    let p := q->1 as int*; p[1] = 50;
+    let b := a;
+    io.printf("% % % % % %\n", (&b)->0.*, p[0], .((&b)->1 as int*)[1], p[2], (&b)->2.*, @sizeof(A));
+    0
+}

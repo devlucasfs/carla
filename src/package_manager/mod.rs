@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub mod install;
+pub mod setup;
 pub mod update;
 const BRANCHES: [&str; 2] = ["main", "master"];
 
@@ -150,17 +151,21 @@ impl Provider {
         std::fs::create_dir_all(&dest)
             .map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
 
+        self.clone_to(author, lib, &target).map(|_| target)
+    }
+
+    pub fn clone_to(&self, author: &str, lib: &str, target: &std::path::Path) -> Result<(), String> {
         let url = self.clone_url(author, lib);
 
         let out = Command::new("git")
             .args(["clone", "--depth", "1", "--quiet", "--", &url])
-            .arg(&target)
+            .arg(target)
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .map_err(|e| format!("Failed to run git: {e}"))?;
 
         if out.status.success() {
-            Ok(target)
+            Ok(())
         } else {
             Err(format!(
                 "git clone failed for {url}: {}",

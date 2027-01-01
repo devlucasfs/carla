@@ -1,0 +1,13 @@
+-- no value
+-- out: "5 0\n"
+-- warning: "can end here without a value"
+..@import("basic");
+const io := @import("stdio");
+
+int f = fn(int a) { if a == 1 { return 5; } }
+
+@_start
+int main = fn() {
+    io.printf("% %\n", f(1), f(2));
+    0
+}

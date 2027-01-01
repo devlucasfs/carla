@@ -58,7 +58,7 @@ use crate::{compiler::abi, morgana::MorganaType};
 
 mod access;
 mod alignof;
-mod destruct;
+pub mod destruct;
 mod elemtype;
 mod field;
 mod fieldcount;
@@ -335,9 +335,7 @@ pub fn kind_of(ty: &CarlaType) -> Result<Kind, String> {
         return Ok(Kind::Pointer);
     }
     if let Some(len) = ty.dim.first() {
-        let mut elem = ty.clone();
-        elem.dim.remove(0);
-        return Ok(Kind::Array { len: *len, elem });
+        return Ok(Kind::Array { len: *len, elem: ty.item() });
     }
     if !ty.tuple.is_empty() {
         return Ok(Kind::Tuple(ty.clone()));

@@ -1,0 +1,12 @@
+-- extern checks
+-- error: "has to be a `c_strz`, and it's a `int`"
+..@import("basic");
+const io := @import("stdio");
+
+extern int puts = fn(c_strz s);
+
+@_start
+int main = fn() {
+    _ = puts(3);
+    0
+}

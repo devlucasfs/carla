@@ -1,0 +1,10 @@
+-- bits of a register, too big
+-- error: "4 doesn't fit: the slice is only 2 bits wide"
+..@import("basic");
+const io := @import("stdio");
+
+@_start
+int main = fn() {
+    reg[reg, r12, 64, 0..2] = 4;
+    0
+}

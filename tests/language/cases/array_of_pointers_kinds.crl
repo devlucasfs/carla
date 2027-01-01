@@ -1,0 +1,36 @@
+-- arrays of pointers inside of others, of texts, tuples and arrays
+-- out: "3 4 24\n2 5\n1 2 6\nb 30\n4 1\n8 2\n"
+..@import("basic");
+const io := @import("stdio");
+
+using P = |int, int|;
+using Pair = .[int*; 2];
+using Box = |byte, .[P*; 2], int|;
+extend .[int*; N] { ulong many = fn(self) { N } }
+extend .[int; N]* { int which = fn(self) { 1 } }
+
+@_start
+int main = fn() {
+    let x := .[int; 3] { 1, 2, 3 };
+    let y := .[int; 3] { 4, 5, 6 };
+    let rows := .[.[int; 3]*; 3] { &x, &y, &x };
+    io.printf("% % %\n", rows[0].*[2], rows[1].*[0], @sizeof(.[.[int; 3]*; 3]));
+    let grid := .[.[int*; 2]; 2] { { &x as int*, &y as int* }, { &x as int* + 1, &y as int* + 1 } };
+    io.printf("% %\n", grid[1][0].*, grid[1][1].*);
+    let p := P { 1, 2 };
+    let q := P { 5, 6 };
+    let box := Box { 1, .[P*; 2] { &p, &q }, 9 };
+    let list := .(&box)->1;
+    io.printf("% % %\n", list.*[0]->0.*, list.*[0]->1.*, list.*[1]->1.*);
+    let words := .[byte*; 2] { "a" as byte*, "b" as byte* };
+    let deep := .[int**; 1] { &words as int** };
+    let t := 30;
+    let pt := &t;
+    deep[0] = &pt;
+    io.printf("% %\n", words[1] as c_strz, deep[0].*.*);
+    let pair := Pair { &y as int*, &x as int* };
+    io.printf("% %\n", pair[0].*, pair[1].*);
+    pair[0].* = 8;
+    io.printf("% %\n", y[0], pair.many());
+    0
+}
