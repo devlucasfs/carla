@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the standard library: `run.py [name...]`.
 
-`name.crl` has what it prints in `name.out`; `name.py` has a `main()` that returns both. With a `name.exit`, that is how the
+`name.crl` has what it prints in `name.out`; `name.py` has a `main()` that returns both (the program can be a dict of files). With a `name.exit`, that is how the
 program ends (0 without one), and what it writes in the standard error counts too. They are built
 with the compiler of $CARLA (or `carla`) and the libraries of $HOME/.carla/libs, a few at a time.
 
@@ -28,7 +28,8 @@ def run(name):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         for folder in ("src", "core"): (root / folder).mkdir()
-        (root / "src/main.crl").write_text(code)
+        for file, text in (code if isinstance(code, dict) else {"main": code}).items():
+            (root / f"src/{file}.crl").write_text(text)
         shutil.copy(DEFAULT / "constexpr.lua", root / "core")
         for f in ("Sake", "target.eva"): shutil.copy(DEFAULT / f, root)
         build = subprocess.run([os.environ.get("CARLA", "carla"), "build", *(["-t", TARGET] if TARGET else [])], cwd=root, capture_output=True, text=True, timeout=60)

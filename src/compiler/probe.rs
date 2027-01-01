@@ -62,6 +62,8 @@ pub struct Decl {
     pub method: bool,
     /// The namespace where it is; of a module, the one that it names.
     pub space: Vec<String>,
+    /// The other ones where it also has its name: a file can be imported in more than one way.
+    pub also: Vec<Vec<String>>,
     /// Is it inside a function?
     pub local: bool,
     pub our: bool,
@@ -139,7 +141,8 @@ pub fn syntax(token: &Token, errors: &[(&str, String)]) {
         return;
     }
     here(token.into());
-    if let Some((_, denied)) = errors.iter().find(|(_, message)| message.contains(DENIED_HERE)) {
+    let denied = errors.iter().filter(|(_, message)| message.contains(DENIED_HERE));
+    if let Some((_, denied)) = denied.min_by_key(|(_, message)| message.len()) {
         return fail(denied);
     }
     let mut lines: Vec<&str> = vec![];
@@ -198,10 +201,19 @@ pub fn declare(what: What, token: &Token, ty: Option<&CarlaType>, syms: &Symbols
         owner: None,
         method: false,
         space: syms.namespace_path().to_vec(),
+        also: vec![],
         local: matches!(what, What::Variable | What::Parameter) || syms.is_local(),
         our: false,
     };
     with(|p| p.decls.push(decl));
+}
+
+/// What `file` declares in the namespace `from` is also in `to`.
+pub fn also(file: FileId, from: &[String], to: &[String]) {
+    with(|p| {
+        let of = |d: &&mut Decl| d.at.file == file && d.what != What::Module && d.space == from;
+        p.decls.iter_mut().filter(of).for_each(|d| d.also.push(to.to_vec()));
+    });
 }
 
 /// Changes the last declaration.

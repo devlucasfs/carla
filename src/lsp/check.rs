@@ -101,7 +101,7 @@ fn check(entry: &str, root: &str, texts: HashMap<String, String>) -> Value {
                 "line": d.at.line, "column": d.at.column,
                 "ty": d.ty.as_deref().map(nice), "params": nice(&d.params),
                 "owner": d.owner.as_deref().map(nice), "method": d.method,
-                "space": d.space, "local": d.local, "our": d.our,
+                "space": d.space, "also": d.also, "local": d.local, "our": d.our,
             })
         })
         .collect();

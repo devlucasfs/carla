@@ -29,7 +29,9 @@ pub fn work(
         );
     };
 
+    let before = syms.set_external(true);
     let declaration = declaration::work(first, syms, iterator);
+    syms.set_external(before);
     let Ok(Declaration(decl)) = &declaration else {
         let Err(err) = declaration else {
             unreachable!()
@@ -69,6 +71,10 @@ pub fn work(
         decl.identifier.clone(),
         ExternFunction(decl_t.clone(), func.args.clone()),
     );
+    // `lib.name`, for who imports this file as `lib`
+    if !syms.namespace_path().is_empty() && syms.extending().is_none() {
+        syms.alias(&syms.declared_name(&decl.identifier), &decl.identifier)?;
+    }
 
     if func.run != LambdaRunner::Foward {
         return Err("An extern function can't hold a code context".into());

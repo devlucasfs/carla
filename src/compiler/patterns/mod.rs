@@ -108,7 +108,8 @@ pub fn warn(token: &Token, message: &str) {
 }
 
 fn render_syntax_error(path: &str, token: &Token, errors: &[(&str, String)]) -> String {
-    let denied = errors.iter().find(|(_, message)| message.contains(DENIED_HERE));
+    // more than one parser can say it, some of them with something before
+    let denied = errors.iter().filter(|(_, message)| message.contains(DENIED_HERE)).min_by_key(|(_, m)| m.len());
     let title = match denied {
         Some((_, message)) => message.as_str(),
         None => "unknown pattern",

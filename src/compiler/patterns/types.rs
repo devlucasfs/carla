@@ -346,9 +346,13 @@ impl CarlaType {
     }
 
     /// `id` may be a plain name written from inside a namespace (a sibling of the namespace we
-    /// are in) or an already resolved symbol; `base.id` always keeps the resolved symbol.
+    /// are in); `base.id` always keeps the resolved symbol.
     pub fn named(id: &str, syms: &Symbols) -> Option<Self> {
-        let name = syms.resolve(id).unwrap_or_else(|| id.to_string());
+        Self::of_symbol(syms.resolve(id).unwrap_or_else(|| id.to_string()), syms)
+    }
+
+    /// The type of a symbol that is already resolved.
+    pub fn of_symbol(name: String, syms: &Symbols) -> Option<Self> {
         let symbol = syms.lookup(&name)?;
         if !matches!(symbol, BType(_) | TypeAlias(_)) {
             return None;
@@ -832,6 +836,9 @@ fn parse_base(
     let name = syms.real_name(&name);
 
     let Some(symbol) = syms.lookup(&name) else {
+        if let Some(why) = syms.ambiguity(id) {
+            return Err(why);
+        }
         return Err(charsert::missing_wide(&label).unwrap_or(format!("Unknown type: {label}")));
     };
 

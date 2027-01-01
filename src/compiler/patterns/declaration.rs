@@ -2,6 +2,7 @@ use crate::utils::uuid;
 use crate::compiler::{
     abi,
     iterator::ContextIterator,
+    modules::short_path,
     nesting::Context::{Block, Common},
     node::Node::{self, InternalType},
     patterns::{
@@ -97,7 +98,11 @@ fn declare_function(
     at: String,
 ) -> Result<String, String> {
     // a name that came from another namespace (an alias) gets the overload in the original
-    let base = syms.real_name(&abi::sym_name_by_abi(syms, name));
+    let external = syms.external() && syms.extending().is_none();
+    let base = match external {
+        true => name.to_string(), // its name is the one of C, wherever it's declared
+        false => syms.real_name(&abi::sym_name_by_abi(syms, name)),
+    };
 
     let key = abi::signature_key(&sig);
     let stale: Vec<Overload> = syms
@@ -115,14 +120,23 @@ fn declare_function(
         syms.erase(&old.symbol);
     }
 
+    // more than one file can declare the same function of C
+    if let Some(Symbol::ExternFunction(before, params)) = syms.lookup(&base).filter(|_| external) {
+        if before.to_string() != ret.to_string() || Signature::new(params, false) != sig {
+            return Err(format!("`{name}` is already an `extern` with another type"));
+        }
+        syms.remove_overload(&base, &base);
+        syms.erase(&base);
+    }
+
     let existing = syms.overloads_of(&base);
 
     if let Some(same) = existing
         .iter()
         .find(|o| abi::signature_key(&o.sig) == abi::signature_key(&sig))
     {   return Err(format!(
-            "`{name}` is already defined with the same parameters ({})",
-            same.symbol
+            "`{name}` is already defined with the same parameters, in {}",
+            short_path(&same.at)
         ));
     }
 

@@ -52,7 +52,7 @@ pub fn namespace_symbol(path: &[String], id: &str) -> String {
 }
 
 /// The inverse of `namespace_symbol`, for error messages: `__carla_abi_ns_1a1b_print` -> `a.b.print`.
-/// Any other name comes back unchanged.
+/// The namespace of a file has a name that nobody wrote, so it isn't there. Any other name comes back unchanged.
 pub fn display_name(symbol: &str) -> String {
     let Some(rest) = symbol.strip_prefix(NAMESPACE_PREFIX).and_then(|r| r.strip_prefix('_')) else {
         return symbol.to_string();
@@ -73,12 +73,15 @@ pub fn display_name(symbol: &str) -> String {
         let Some(seg) = rest.get(i..i + len) else {
             return symbol.to_string();
         };
-        parts.push(seg);
+        let of_a_file = seg.len() == 33 && seg.starts_with('n') && seg[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        if !of_a_file {
+            parts.push(seg);
+        }
         i += len;
     }
 
     match rest.get(i..).and_then(|r| r.strip_prefix('_')) {
-        Some(id) if !parts.is_empty() => {
+        Some(id) if i > 0 => {
             parts.push(id);
             parts.join(".")
         }
@@ -89,11 +92,14 @@ pub fn display_name(symbol: &str) -> String {
 /// The name a declaration is registered under:
 ///   * inside `extend T { .. }`  -> the extension symbol of `T` (namespaces don't change it:
 ///     an extension belongs to its type, and `value.f()` must find it from anywhere);
+///   * when another file has the same name in the same place -> the one that `Modules` gave it;
 ///   * inside `namespace a { .. }` -> `namespace_symbol(["a"], id)`;
 ///   * anywhere else             -> `id` itself.
 pub fn sym_name_by_abi(syms: &Symbols, id: &str) -> String {
+    let moved = || syms.modules.moved(syms.namespace_path(), id).filter(|_| !syms.is_local());
     match syms.extending() {
         Some(ty) => extension_symbol(ty, id),
+        None if moved().is_some() => moved().cloned().unwrap_or_default(),
         None if !syms.namespace_path().is_empty() => namespace_symbol(syms.namespace_path(), id),
         None => id.to_string(),
     }

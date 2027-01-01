@@ -126,7 +126,7 @@ pub fn read_path(
             }
         }
 
-        let name = abi::namespace_symbol(&path, member);
+        let name = syms.choose_member(&path, member);
         if syms.lookup(&name).is_none() {
             return Err(format!(
                 "namespace `{}` has no `{member}`",

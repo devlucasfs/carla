@@ -79,7 +79,7 @@ pub fn work(
             let Some(ns) = syms.resolve_namespace_path(prefix) else {
                 return Err(fail(format!("`{}` is not a namespace", prefix.join("."))));
             };
-            abi::namespace_symbol(&ns, last)
+            syms.choose_member(&ns, last)
         }
         None => unreachable!("the loop above pushes at least one segment"),
     };

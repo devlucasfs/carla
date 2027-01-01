@@ -275,7 +275,11 @@ pub fn declare(
     let Identifier(name) = &token.kind else {
         return Err("A identifier is needed in a declaration".into());
     };
-    for (var, needs) in &vars {
+    for (var, needs) in &mut vars {
+        // who calls it can have other concepts with these names
+        for need in needs.iter_mut() {
+            *need = syms.concept_name(need)?;
+        }
         if needs.is_empty() {
             return Err(format!(
                 "`{var}` has no concept: say what it has to do, with `fn<{var}: Concept>` or \
@@ -333,7 +337,10 @@ impl ConceptFn {
             .iter()
             .map(|(v, needs)| match needs.is_empty() {
                 true => v.clone(),
-                false => format!("{v}: {}", needs.join(" + ")),
+                false => {
+                    let names: Vec<_> = needs.iter().map(|n| abi::display_name(n)).collect();
+                    format!("{v}: {}", names.join(" + "))
+                }
             })
             .collect();
         let params: Vec<_> = self.params.iter().map(|(_, t)| t.to_string()).collect();

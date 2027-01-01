@@ -175,6 +175,8 @@ pub struct Symbols {
     loops: usize,
     overloads: HashMap<String, Vec<Overload>>,
     exporting: bool,
+    /// The declaration that is being read is of an `extern`.
+    external: bool,
     /// The functions that can't be used in this target, and why (`fn() @error("why");`).
     denied: HashMap<String, String>,
     /// Is the function that is being compiled `unsafe!`? And the files that are.
@@ -254,11 +256,29 @@ impl Symbols {
         self.extending.clone()
     }
 
-    pub fn define_concept(&mut self, def: ConceptDef) -> Result<(), String> {
+    pub fn define_concept(&mut self, mut def: ConceptDef) -> Result<(), String> {
+        let file = self.modules.file();
+        let name = def.name.clone();
+        // the one of another file is another concept, unless they are the same
+        if self.concepts.get(&name).is_some_and(|old| *old != def) && !self.modules.has_concept(file, &name) {
+            def.name = self.modules.own_symbol(&name);
+            for marker in def.markers.iter_mut().filter(|m| **m == name) {
+                *marker = def.name.clone();
+            }
+        } else if let Some(own) = self.modules.concept(&name).ok().filter(|_| self.modules.has_concept(file, &name)) {
+            // a statement can be parsed more than once
+            if own != name {
+                for marker in def.markers.iter_mut().filter(|m| **m == name) {
+                    *marker = own.clone();
+                }
+                def.name = own;
+            }
+        }
         // the functions that already use it have the methods of the first one in their tables
         if self.concepts.get(&def.name).is_some_and(|old| *old != def) {
-            return Err(format!("there is already another concept called `{}`", def.name));
+            return Err(format!("there is already another concept called `{name}`"));
         }
+        self.modules.add_concept(&name, &def.name);
         self.concepts.insert(def.name.clone(), def);
         Ok(())
     }
@@ -378,14 +398,20 @@ impl Symbols {
     }
 
     pub fn get_concept(&self, name: &str) -> Option<&ConceptDef> {
-        self.concepts.get(name)
+        self.concepts.get(&self.modules.concept(name).ok()?)
+    }
+
+    /// The concept `name` of this file, by the name that it has in the whole program.
+    pub fn concept_name(&self, name: &str) -> Result<String, String> {
+        self.modules.concept(name)
     }
 
     /// What the concepts `names` ask for together, each thing once, and the markers in them.
     pub fn requirements(&self, names: &[String]) -> Result<(Vec<Requirement>, Vec<String>), String> {
         let mut all: (Vec<Requirement>, Vec<String>) = Default::default();
         for name in names {
-            let def = self.concepts.get(name).ok_or_else(|| format!("Unknown concept `{name}`"))?;
+            let known = self.concepts.get(&self.modules.concept(name)?);
+            let def = known.ok_or_else(|| format!("Unknown concept `{name}`"))?;
             for need in &def.required {
                 if !all.0.contains(need) {
                     all.0.push(need.clone());
@@ -446,7 +472,7 @@ impl Symbols {
     pub fn check_concept(&self, name: &str, ty: &CarlaType) -> Result<(), String> {
         let (needs, markers) = self.requirements(&[name.to_string()])?;
         let fail =
-            |why: String| Err(format!("Type `{}` does not satisfy concept `{name}`: {why}", ty.to_string()));
+            |why: String| Err(format!("Type `{}` does not satisfy concept `{}`: {why}", ty.to_string(), abi::display_name(name)));
 
         // what the function that is being compiled knows of its own `T`
         if ty.is_opaque() {
@@ -457,7 +483,7 @@ impl Symbols {
                 return fail(format!("its concepts here have no {}", need.describe(ty)));
             }
             if let Some(marker) = markers.iter().find(|m| !marked.contains(m)) {
-                return fail(format!("its concepts here don't include `{marker}`"));
+                return fail(format!("its concepts here don't include `{}`", abi::display_name(marker)));
             }
             return Ok(());
         }
@@ -468,7 +494,7 @@ impl Symbols {
             }
         }
         match markers.iter().find(|m| !self.marked.contains(&((*m).clone(), ty.to_string()))) {
-            Some(m) => fail(format!("there is no `extend {m} for {} {{}}`", ty.to_string())),
+            Some(m) => fail(format!("there is no `extend {} for {} {{}}`", abi::display_name(m), ty.to_string())),
             None => Ok(()),
         }
     }
@@ -602,12 +628,27 @@ impl Symbols {
     }
 
     /// The names declared in the namespace where we are (not the ones of the namespaces inside
-    /// it) since the innermost scope had `since` of them.
-    pub fn declared_since(&self, since: usize) -> Vec<String> {
+    /// it) since the innermost scope had `since` of them, with their symbols. The ones of the namespace
+    /// `own` are also of here: another file already had the name.
+    pub fn declared_since(&self, since: usize, own: &str) -> Vec<(String, String)> {
         let prefix = self.declared_name("");
+        let own = abi::namespace_symbol(&[own.to_string()], "");
         let scope = self.stack.last().map_or(&[][..], |s| s.names.as_slice());
         let new = scope.get(since..).unwrap_or_default();
-        new.iter().flatten().filter_map(|(name, _)| name.strip_prefix(&prefix)).map(Into::into).collect()
+        let name = |symbol: &str| match symbol.strip_prefix(&own) {
+            None if self.namespacing.is_empty() && symbol.starts_with(abi::PREFIX) => None,
+            None => symbol.strip_prefix(&prefix).map(String::from),
+            Some(name) => Some(name.to_string()),
+        };
+        new.iter().flatten().filter_map(|(symbol, _)| Some((name(symbol)?, symbol.clone()))).collect()
+    }
+
+    /// The aliases of symbols that are directly in the namespace where we are.
+    pub fn inner_aliases(&self) -> Vec<(String, String)> {
+        let prefix = self.declared_name("");
+        let here = |name: &str| !self.namespacing.is_empty() || !name.starts_with(abi::PREFIX);
+        let all = self.aliases.iter().filter(|(name, _)| here(name));
+        all.filter_map(|(name, (_, real))| Some((name.strip_prefix(&prefix)?.to_string(), real.clone()))).collect()
     }
 
     /// How many names the innermost scope has.
@@ -627,22 +668,25 @@ impl Symbols {
             .collect()
     }
 
-    /// Makes `name`, declared in the namespace `path`, also a name of the one where we are.
-    pub fn bring(&mut self, path: &[String], name: &str) -> Result<(), String> {
-        let target = abi::namespace_symbol(path, name);
-        if let Some(Symbol::Const(_, _, our)) = self.lookup(&target) {
+    /// Makes `name` a name of the symbol `real` in the namespace where we are.
+    pub fn bring(&mut self, name: &str, real: &str) -> Result<(), String> {
+        if let Some(Symbol::Const(_, _, our)) = self.lookup(real) {
             // at the top only its file and who imports it know a constant (see `Modules`)
             if !our || self.namespacing.is_empty() {
                 return Ok(());
             }
         }
-        self.alias(&self.declared_name(name), &target)
+        let key = self.declared_name(name);
+        // an `extern` or an `export` has this name in any place
+        let raw = matches!(self.lookup_raw(&key), Some(Symbol::ExternFunction(..)))
+            || self.overloads_of(real).iter().any(|o| o.symbol == key);
+        if raw { Ok(()) } else { self.alias(&key, real) }
     }
 
     // ------------------------------------------------------------ symbols + aliases
 
     /// The name `name` gets when declared here (mangled with the current namespace).
-    fn declared_name(&self, name: &str) -> String {
+    pub fn declared_name(&self, name: &str) -> String {
         if self.namespacing.is_empty() {
             name.to_string()
         } else {
@@ -718,7 +762,12 @@ impl Symbols {
         }
 
         // um alias resolve para o símbolo original: é ele que vai para o código gerado
-        best.map(|(_, name)| self.canonical(&name))
+        let found = best.map(|(_, name)| self.canonical(&name));
+        self.choose(self.modules.file(), id, found)
+    }
+
+    pub fn exists(&self, symbol: &str) -> bool {
+        self.lookup_raw(symbol).is_some()
     }
 
     /// O nome real de `name`: se for um alias (`set_symbol! b = a;`), o de `a`.
@@ -745,12 +794,10 @@ impl Symbols {
     ///
     /// `key` is the name exactly as it is declared (use `abi::sym_name_by_abi`), so it is
     /// registered like any other symbol and `resolve`/`find`/`lookup` see it. `target` is a
-    /// symbol name (looked up from where we are); an alias of an alias is followed down to
+    /// symbol, already resolved; an alias of an alias is followed down to
     /// the original, so the alias always stands for the real symbol.
     pub fn alias(&mut self, key: &str, target: &str) -> Result<(), String> {
-        let real = self
-            .resolve(target)
-            .unwrap_or_else(|| self.canonical(target));
+        let real = self.canonical(target);
 
         if self.lookup_raw(&real).is_none() {
             return Err(format!("`{}` is not a declared symbol", abi::display_name(target)));
@@ -895,6 +942,15 @@ impl Symbols {
 
     pub fn mark_export(&mut self) {
         self.exporting = true;
+    }
+
+    /// Returns what it was before.
+    pub fn set_external(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.external, on)
+    }
+
+    pub fn external(&self) -> bool {
+        self.external
     }
 
     pub fn exporting(&self) -> bool {

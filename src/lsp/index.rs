@@ -22,6 +22,8 @@ pub struct Decl {
     pub owner: Option<String>,
     pub method: bool,
     pub space: Vec<String>,
+    /// The other namespaces where it also has its name.
+    pub also: Vec<Vec<String>>,
     pub local: bool,
     pub our: bool,
 }
@@ -41,6 +43,7 @@ impl Decl {
             owner: v["owner"].as_str().map(Into::into),
             method: v["method"] == true,
             space: strings(&v["space"]),
+            also: v["also"].as_array().into_iter().flatten().map(strings).collect(),
             local: v["local"] == true,
             our: v["our"] == true,
         }
@@ -48,6 +51,10 @@ impl Decl {
 
     pub fn is(&self, what: &str) -> bool {
         self.what == what
+    }
+
+    pub fn is_in(&self, space: &[String]) -> bool {
+        self.space == space || self.also.iter().any(|s| s == space)
     }
 
     /// As it would be declared.
@@ -252,7 +259,7 @@ impl<'a> View<'a> {
         match d.what.as_str() {
             "Constant" | "Module" => d.file == self.path || d.our,
             // a file sees the names of the namespace that it's in
-            _ => d.space.is_empty() || d.file == self.path,
+            _ => d.is_in(&[]) || d.file == self.path,
         }
     }
 
@@ -306,7 +313,7 @@ impl<'a> View<'a> {
         match base {
             Meaning::Space(space) => {
                 let shown = |d: &&Decl| {
-                    !d.local && d.owner.is_none() && if d.is("Module") { d.our } else { d.space == *space }
+                    !d.local && d.owner.is_none() && if d.is("Module") { d.our } else { d.is_in(space) }
                 };
                 decls.filter(shown).collect()
             }

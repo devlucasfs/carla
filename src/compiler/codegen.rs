@@ -958,8 +958,9 @@ impl Codegen {
                     let ctype = decl._type.unwrap();
 
                     // Norn declares the functions of the top level before the first call. A method,
-                    // or a function of a module, can also be called above where it is
-                    if decl.identifier.starts_with(abi::PREFIX) {
+                    // or a function of a module, can also be called above where it is, and so can any
+                    // one of two files that import each other
+                    if decl.identifier.starts_with(abi::PREFIX) || sym.modules.circular() {
                         let types = args.iter().map(|(_, ty)| ty.clone()).collect();
                         sym.forwards.push(morgana::forward(
                             ctype.to_morgana(),

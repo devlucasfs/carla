@@ -3207,12 +3207,15 @@ impl<'a, 'c> Parser<'a, 'c> {
         if name == label {
             return types::parse_path(token, self.syms, self.it);
         }
-        CarlaType::named(name, self.syms)
+        CarlaType::of_symbol(name.to_string(), self.syms)
             .ok_or_else(|| format!("type '{label}' isn't registered in Symbols"))
     }
 
     fn named_value(&mut self, token: &Token, name: &str, label: &str) -> Result<Expr, String> {
         let Some(sym) = self.syms.lookup(name) else {
+            if let Some(why) = self.syms.ambiguity(label) {
+                return Err(why);
+            }
             if let Some(file) = self.syms.modules.hidden(name) {
                 return Err(private(label, file));
             }

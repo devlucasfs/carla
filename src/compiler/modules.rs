@@ -12,6 +12,12 @@
 //! also visible to the files that import it, and `our ..@import(...)` passes on the `our` ones of
 //! another file. The macros of Norn follow the same rule, and they also go the other way: a file
 //! starts with all the macros that the one that imports it has at that point.
+//!
+//! However many times and ways a file is imported, there is one copy of it: the first import compiles
+//! it, and the others only give more names to the same symbols (`Symbols::show`). When two files
+//! that end in the same place declare the same thing, the second one gets a symbol of its own
+//! (`Symbols::claim`), and what the name is depends on who says it (`Symbols::seen_from`): what the
+//! file declares, and then what it imports, the nearest first. Only a use that could be both is an error.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -21,6 +27,7 @@ use std::{
 };
 
 use crate::compiler::{
+    abi,
     iterator::ContextIterator,
     nesting::{
         self,
@@ -33,15 +40,19 @@ use crate::compiler::{
     scanner::{
         BinOP::IterConcat,
         FORWARDS, FileId,
-        Keywords::{Const, Constexpr, NoPanic, Panic},
+        Keywords::{
+            self,
+            Concept, Const, Constexpr, Export, Extend, Extern, Namespace, NoPanic, Panic, SetSymbol, Unfold, Using,
+        },
         PBB::{Brace, Paren},
         Scanner,
-        TokenKind::{self, BinaryOperator, Identifier, Keyword, Semi, Walrus},
+        TokenKind::{self, BinaryOperator, Comma, Dot, Identifier, Keyword, Semi, Sign, Walrus},
         file_path, intern_file,
     },
-    symbols::Symbols,
+    symbols::{DENIED_HERE, Symbols},
     visitor, wide,
 };
+use crate::utils::compiler_outputs::CompilerOutputs;
 
 /// The libraries that know how to print a float. They mention floats even in a program without them.
 const FLOAT_PRINTERS: [&str; 5] = ["floats", "wide", "wide_text", "stdio", "json"];
@@ -260,6 +271,12 @@ pub struct Files {
     /// How each file is called in the messages.
     shown: HashMap<String, String>,
     always: HashSet<String>,
+    /// The first path that each file was found by: a link to a file is the same file.
+    same: HashMap<PathBuf, String>,
+    /// What each file declares in its top level, outside of any namespace.
+    tops: HashMap<String, Vec<(String, Shape)>>,
+    /// Is there a file that ends up importing itself?
+    circular: bool,
     wide: bool,
     pretty: bool,
     panics: bool,
@@ -351,8 +368,10 @@ impl Files {
     /// it in pieces that end at each import, with the imported file between them.
     fn read(&mut self, key: &str, shown: &str) -> Result<(), String> {
         if self.shown.contains_key(key) {
-            return Ok(()); // already read, or a circular import
+            self.circular |= !self.ready.contains_key(key);
+            return Ok(());
         }
+        self.same.entry(real_path(key)).or_insert_with(|| key.to_string());
 
         let text = match probe::text(key) {
             Some(text) => text,
@@ -379,7 +398,7 @@ impl Files {
             for import in find_imports(&piece) {
                 // a file that doesn't exist is an error only if the import is compiled: it can be
                 // in a `constexpr` of another target
-                let path = resolve(key, import.name)?;
+                let path = self.key_of(resolve(key, import.name)?);
                 if Path::new(&path).is_file() {
                     self.read(&path, &path)?;
                     probe::reading(shown);
@@ -399,8 +418,117 @@ impl Files {
 
         let mut scanner = Scanner::new_with_path(norn::forwards(&out)?, shown.to_string());
         scanner.read();
-        self.ready.insert(key.to_string(), nesting::work(scanner.tokens));
+        let code = nesting::work(scanner.tokens);
+        let mut top = vec![];
+        declared_names(&code, &mut top);
+        self.tops.insert(key.to_string(), top);
+        self.ready.insert(key.to_string(), code);
         Ok(())
+    }
+
+    /// The path that the file `path` is known by.
+    fn key_of(&self, path: String) -> String {
+        self.same.get(&real_path(&path)).cloned().unwrap_or(path)
+    }
+}
+
+fn real_path(path: &str) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
+/// What a name of the top level of a file is, enough to know if two of them can be together.
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    /// With the types of its parameters, as they are written.
+    Function(String),
+    /// Its definition.
+    Type(String),
+}
+
+impl Shape {
+    fn clashes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Function(a), Self::Function(b)) => a == b, // the others are overloads
+            _ => self != other,
+        }
+    }
+}
+
+fn written(code: &[Context]) -> String {
+    let each = code.iter().map(|c| match c {
+        Common(t) => format!("{:?} ", t.kind),
+        Block(kind, body) => format!("{kind:?}({}) ", written(body)),
+    });
+    each.collect()
+}
+
+/// `int a, b, string* c` -> the types of `a`, `b` and `c`.
+fn written_types(params: &[Context]) -> String {
+    let word = |c: Option<&Context>| matches!(c, Some(Common(t)) if matches!(t.kind, Identifier(_)));
+    let mut last = String::new();
+    let mut out = String::new();
+    for param in params.split(|c| matches!(c, Common(t) if t.kind == Comma)) {
+        let named = word(param.last());
+        match param {
+            [_] if named && !last.is_empty() => {}
+            [ty @ .., _] if named && !ty.is_empty() && !matches!(ty.last(), Some(Common(t)) if t.kind == Dot) => {
+                last = written(ty)
+            }
+            _ => last = written(param),
+        }
+        out += &format!("{last}, ");
+    }
+    out
+}
+
+/// The functions and types of the top level of a file. The ones that keep the name they
+/// have (`extern` and `export`) aren't here, nor the ones of an `@outside`, that go somewhere else.
+fn declared_names(code: &[Context], out: &mut Vec<(String, Shape)>) {
+    let mut i = 0;
+    while i < code.len() {
+        let Common(first) = &code[i] else {
+            i += 1;
+            continue;
+        };
+        if let (Keyword(Constexpr), Some(Block(Brace, body))) = (&first.kind, code.get(i + 2)) {
+            declared_names(body, out);
+            i += 3;
+            continue;
+        }
+
+        let whole = matches!(first.kind, Keyword(Using | Concept | Const | Unfold | Extern));
+        let ends = |c: &Context| match c {
+            Common(t) => t.kind == Semi,
+            Block(kind, _) => *kind == Brace && !whole,
+        };
+        let end = code[i..].iter().position(ends).map_or(code.len(), |n| i + n + 1);
+        let statement = &code[i..end];
+        i = end;
+
+        match (&first.kind, statement.get(1)) {
+            (Keyword(Using), Some(Common(t))) => {
+                if let Identifier(name) = &t.kind {
+                    out.push((name.clone(), Shape::Type(written(statement))));
+                }
+            }
+            (Keyword(Const | Concept | Unfold | Extern | Export | Extend | Namespace | SetSymbol), _) => {}
+            (Identifier(id), _) if id == "@outside" => {}
+            _ => {
+                let function = statement.windows(3).enumerate().find_map(|(n, w)| match w {
+                    [Common(name), Common(sign), Common(f)] if sign.kind == Sign && f.kind == Keyword(Keywords::Fn) => {
+                        let Identifier(name) = &name.kind else { return None };
+                        Some((name, &statement[n + 3..]))
+                    }
+                    _ => None,
+                });
+                let Some((name, rest)) = function else { continue };
+                let params = rest.iter().position(|c| matches!(c, Block(Paren, _)));
+                let Some((at, Block(_, params))) = params.map(|at| (at, &rest[at])) else { continue };
+                // what is before the parameters is the `<T: Concept>`
+                let types = written(&rest[..at]) + &written_types(params);
+                out.push((name.clone(), Shape::Function(types)));
+            }
+        }
     }
 }
 
@@ -420,8 +548,8 @@ struct Module {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Declared {
-    path: Vec<String>,
-    names: Vec<String>,
+    /// Each name, and its symbol.
+    names: Vec<(String, String)>,
     namespaces: Vec<(String, Vec<String>)>,
 }
 
@@ -437,9 +565,24 @@ pub struct Modules {
     top: usize,
     /// Files compiled inline, and the namespace where they are.
     inline: Vec<(String, Vec<String>)>,
-    /// What each of those files declares. A file is compiled only once: if it's imported inline
-    /// in another namespace, its names become aliases there.
+    /// The files that were compiled, or are being.
+    started: HashSet<String>,
+    /// What each file declares, when it ends. A file is compiled only once: if it's imported in
+    /// another place, its names become aliases there.
     declared: HashMap<String, Declared>,
+    /// Who imports a file that is still being compiled: the namespaces that wait for its names.
+    waiting: Vec<(String, Vec<String>)>,
+    /// Who declares each name of a namespace.
+    claims: HashMap<(Vec<String>, String), Vec<(FileId, Shape)>>,
+    /// The names that more than one file declared in the same place.
+    contested: HashSet<String>,
+    /// The symbol of each name that a file declares, and all of them.
+    homes: HashMap<(FileId, String), String>,
+    symbols: HashSet<String>,
+    /// The concepts that each file declares, and the name that each one has in the whole program.
+    concepts: HashMap<(FileId, String), String>,
+    /// The file of each namespace of `spaces`.
+    space_files: HashMap<String, FileId>,
     /// Files compiled in a namespace of their own.
     spaces: HashMap<String, String>,
 }
@@ -462,6 +605,12 @@ impl Modules {
         self.files.nopanic
     }
 
+    /// Is there a file that ends up importing itself? Then a function can be called before the file
+    /// that has it says that it exists.
+    pub fn circular(&self) -> bool {
+        self.files.circular
+    }
+
     pub fn file(&self) -> FileId {
         self.file
     }
@@ -475,35 +624,98 @@ impl Modules {
         self.file = previous;
     }
 
-    /// Looks for something in the current file, and then in what it imports inline.
-    fn visible<T>(&self, pick: impl Fn(&Module) -> Option<&(T, bool)>) -> Option<&T> {
+    /// Something of the current file, or else what the files that it imports inline show, from
+    /// the nearest ones. `None` when nobody has it.
+    fn visible<T>(&self, pick: impl Fn(&Module) -> Option<&(T, bool)>) -> Option<Vec<(FileId, &T)>> {
         let here = self.by_file.get(&self.file)?;
         if let Some((found, _)) = pick(here) {
-            return Some(found);
+            return Some(vec![(self.file, found)]);
         }
+        self.nearest(self.file, true, |file| match pick(self.by_file.get(&file)?) {
+            Some((found, true)) => Some(found),
+            _ => None,
+        })
+    }
 
-        let mut seen = HashSet::from([self.file]);
-        let mut next: Vec<FileId> = here.inline.iter().rev().map(|(f, _)| *f).collect();
-        while let Some(file) = next.pop() {
-            if !seen.insert(file) {
-                continue;
+    /// Goes by the inline imports of `from`, level by level, until one where `pick` finds something.
+    /// With `shown`, it only goes on by the ones with `our`.
+    fn nearest<T>(
+        &self,
+        from: FileId,
+        shown: bool,
+        pick: impl Fn(FileId) -> Option<T>,
+    ) -> Option<Vec<(FileId, T)>> {
+        let mut seen = HashSet::from([from]);
+        let mut level = vec![from];
+        let mut first = true;
+        while !level.is_empty() {
+            let mut next = vec![];
+            for module in level.iter().filter_map(|f| self.by_file.get(f)) {
+                let goes = module.inline.iter().filter(|(_, our)| first || !shown || *our);
+                next.extend(goes.map(|(f, _)| *f).filter(|f| seen.insert(*f)));
             }
-            let Some(module) = self.by_file.get(&file) else { continue };
-            if let Some((found, true)) = pick(module) {
+            let found: Vec<_> = next.iter().filter_map(|f| Some((*f, pick(*f)?))).collect();
+            if !found.is_empty() {
                 return Some(found);
             }
-            next.extend(module.inline.iter().rev().filter(|(_, our)| *our).map(|(f, _)| *f));
+            (level, first) = (next, false);
         }
         None
     }
 
+    /// The symbol that the current file gives to `name`, declared in the namespace `path`, if it
+    /// isn't the one that the name would have there.
+    pub fn moved(&self, path: &[String], name: &str) -> Option<&String> {
+        if !self.contested.contains(name) || self.by_file.get(&self.file)?.base != path {
+            return None;
+        }
+        self.homes.get(&(self.file, name.to_string()))
+    }
+
+    /// The symbol of `name` when it's only of the current file.
+    pub fn own_symbol(&self, name: &str) -> String {
+        let shown = file_path(self.file);
+        let key = self.files.shown.iter().find(|(_, s)| *s == shown).map_or(shown, |(key, _)| key);
+        abi::namespace_symbol(&[namespace_of(key)], name)
+    }
+
+    pub fn has_concept(&self, file: FileId, name: &str) -> bool {
+        self.concepts.contains_key(&(file, name.to_string()))
+    }
+
+    pub fn add_concept(&mut self, name: &str, real: &str) {
+        self.concepts.insert((self.file, name.to_string()), real.to_string());
+    }
+
+    /// What the concept `name` of the current file is called in the whole program. The concepts have no
+    /// namespace: one that this file doesn't import has its own name.
+    pub fn concept(&self, name: &str) -> Result<String, String> {
+        let of = |file: FileId| self.concepts.get(&(file, name.to_string()));
+        if let Some(own) = of(self.file) {
+            return Ok(own.clone());
+        }
+        match self.nearest(self.file, false, of) {
+            None => Ok(name.to_string()),
+            Some(found) => match found.iter().find(|(_, real)| *real != found[0].1) {
+                None => Ok(found[0].1.clone()),
+                Some((other, _)) => Err(format!(
+                    "`{name}` {DENIED_HERE} it is a concept in `{}` and another one in `{}`",
+                    short_path(file_path(found[0].0)),
+                    short_path(file_path(*other))
+                )),
+            },
+        }
+    }
+
     pub fn constant(&self, name: &str) -> Option<&Expr> {
-        self.visible(|m| m.consts.get(name))
+        let found = self.visible(|m| m.consts.get(name))?;
+        let (_, value) = found[0];
+        found.iter().all(|(_, other)| *other == value).then_some(value)
     }
 
     /// The namespace that `name` is in this file.
     pub fn space(&self, name: &str) -> Option<&Vec<String>> {
-        self.visible(|m| m.spaces.get(name))
+        self.visible(|m| m.spaces.get(name)).map(|found| found[0].1)
     }
 
     /// The file imported inline that has `name`, but without `our`.
@@ -562,18 +774,6 @@ impl Symbols {
     /// `..@import("name");`
     pub fn import_inline(&mut self, name: &str, our: bool) -> Result<Node, String> {
         let (key, file) = self.find_file(name)?;
-        if let Some(space) = self.modules.spaces.get(&key).cloned() {
-            // the library of `panic!` comes by itself: how the program imports the others is up to it
-            if resolve("", PANIC).is_ok_and(|p| p == file_path(self.modules.file)) {
-                self.bring(&[space], "write")?;
-                return Ok(Node::Nop);
-            }
-            return Err(format!(
-                "`{name}` was already imported with a namespace, it can't also be imported with \
-                 `..@import`"
-            ));
-        }
-
         let here = self.modules.file;
         self.modules.by_file.entry(here).or_default().inline.push((file, our));
 
@@ -586,23 +786,11 @@ impl Symbols {
         }
         self.modules.inline.push((key.clone(), path.clone()));
 
-        if let Some(there) = self.modules.declared.get(&key).filter(|_| !always).cloned() {
-            for name in &there.names {
-                self.bring(&there.path, name)?;
-            }
-            for (name, real) in there.namespaces {
-                self.alias_namespace(&name, real)?;
-            }
+        if self.modules.started.contains(&key) && !always {
+            self.show(&key, file, path)?;
             return Ok(Node::Nop);
         }
-
-        let since = self.declared();
-        let before = self.inner_namespaces();
-        let nodes = self.compile(&key, file, path.clone());
-        let mut namespaces = self.inner_namespaces();
-        namespaces.retain(|n| !before.contains(n));
-        let names = self.declared_since(since);
-        self.modules.declared.insert(key, Declared { path: path.clone(), names, namespaces });
+        let nodes = self.compile(&key, file, path.clone())?;
         Ok(Node::Namespace(path, nodes))
     }
 
@@ -613,24 +801,178 @@ impl Symbols {
             self.add_space(alias, &space, our)?;
             return Ok(Node::Nop);
         }
-        if self.modules.inline.iter().any(|(k, _)| *k == key) {
-            return Err(format!(
-                "`{name}` was already imported without a namespace, it can't also be imported as \
-                 `{alias}`"
-            ));
-        }
 
         let space = namespace_of(&key);
         self.modules.spaces.insert(key.clone(), space.clone());
+        self.modules.space_files.insert(space.clone(), file);
         self.add_space(alias, &space, our)?;
 
+        let started = self.modules.started.contains(&key) && !self.modules.files.always.contains(&key);
         let nodes = self.with_namespace(&[], |syms| {
             syms.enter_namespace(space.clone());
-            let nodes = syms.compile(&key, file, vec![]);
+            let nodes = match started {
+                true => syms.show(&key, file, vec![space.clone()]).map(|_| vec![]),
+                false => syms.compile(&key, file, vec![]),
+            };
             syms.leave_namespace();
             nodes
-        });
+        })?;
         Ok(Node::Namespace(vec![space], nodes))
+    }
+
+    /// Makes what the file `key` declares, that was compiled in another place, also have a name in
+    /// the namespace `path`. If the file didn't end yet (they import each other), it's when it ends.
+    fn show(&mut self, key: &str, file: FileId, path: Vec<String>) -> Result<(), String> {
+        let Some(there) = self.modules.declared.get(key).cloned() else {
+            self.modules.waiting.push((key.to_string(), path));
+            return Ok(());
+        };
+
+        let base = |f: &FileId| self.modules.by_file.get(f).map(|m| &m.base);
+        let mut files = vec![file];
+        let mut at = 0;
+        while let Some(file) = files.get(at).filter(|_| probe::on()).copied() {
+            let inner = self.modules.by_file.get(&file).map_or(&[][..], |m| m.inline.as_slice());
+            let new: Vec<_> = inner.iter().map(|(f, _)| *f).filter(|f| base(f) == base(&file) && !files.contains(f)).collect();
+            files.extend(new);
+            probe::also(file, base(&file).map_or(&[][..], |b| b.as_slice()), &path);
+            at += 1;
+        }
+
+        let own = matches!(path.as_slice(), [space] if self.modules.space_files.get(space) == Some(&file));
+        self.with_namespace(&path, |syms| {
+            let taken = if own { HashSet::new() } else { syms.claim(key, file) };
+            for (name, real) in &there.names {
+                let base = name.split(abi::OVERLOAD_MARK).next().unwrap_or(name);
+                if !taken.contains(base) {
+                    syms.bring(name, real)?;
+                }
+            }
+            for (name, real) in there.namespaces {
+                syms.alias_namespace(&name, real)?;
+            }
+            if own { syms.show_constants(file, &path) } else { Ok(()) }
+        })
+    }
+
+    /// `io.name`, for the constants and the modules of a file that wasn't compiled as `io`.
+    fn show_constants(&mut self, file: FileId, path: &[String]) -> Result<(), String> {
+        let mut files = vec![(file, true)];
+        let mut seen = HashSet::new();
+        while let Some((file, first)) = files.pop() {
+            let Some(module) = self.modules.by_file.get(&file).filter(|_| seen.insert(file)).cloned() else {
+                continue;
+            };
+            let caller = self.modules.enter(file);
+            for (name, (value, our)) in module.consts {
+                let known = self.lookup(abi::namespace_symbol(path, &name)).is_some();
+                if (our || first) && !known {
+                    self.push_constant(path, &name, value, our)?;
+                }
+            }
+            for (name, (real, our)) in module.spaces {
+                if our && self.child_namespace(path, &name).is_none() {
+                    self.alias_namespace(&name, real)?;
+                }
+            }
+            self.modules.leave(caller);
+            files.extend(module.inline.iter().filter(|(_, our)| *our).map(|(f, _)| (*f, false)));
+        }
+        Ok(())
+    }
+
+    /// The file `key` puts its names in the namespace where we are. Returns the ones that another
+    /// file already has there: a file that is compiled here gives them a symbol of its own.
+    fn claim(&mut self, key: &str, file: FileId) -> HashSet<String> {
+        let path = self.namespace_path().to_vec();
+        let files = self.modules.files.clone();
+        let mut taken = HashSet::new();
+        // the entry point is what it is, and an `@pragma always` is there more than once
+        let fixed = files.always.contains(key) || resolve("", ENTRY).is_ok_and(|entry| entry == key);
+        let Some(tops) = files.tops.get(key).filter(|_| !fixed) else {
+            return taken;
+        };
+        for (name, shape) in tops {
+            let claims = self.modules.claims.entry((path.clone(), name.clone())).or_default();
+            if claims.iter().any(|(other, theirs)| *other != file && shape.clashes(theirs)) {
+                taken.insert(name.clone());
+                self.modules.contested.insert(name.clone());
+            }
+            claims.push((file, shape.clone()));
+        }
+        for (name, _) in tops {
+            let home = (file, name.clone());
+            if !self.modules.homes.contains_key(&home) {
+                let symbol = match taken.contains(name) {
+                    true => abi::namespace_symbol(&[namespace_of(key)], name),
+                    false => self.declared_name(name),
+                };
+                self.modules.symbols.insert(symbol.clone());
+                self.modules.homes.insert(home, symbol);
+            }
+        }
+        taken
+    }
+
+    /// What `name` is for `file`, when more than one file declares it. `None` if it isn't one of those,
+    /// or if the file doesn't import any of them.
+    fn seen_from(&self, file: FileId, name: &str) -> Option<Vec<(FileId, &String)>> {
+        if !self.modules.contested.contains(name) {
+            return None;
+        }
+        // it can be in a `constexpr` of another target
+        let of = |file: FileId| {
+            self.modules.homes.get(&(file, name.to_string())).filter(|symbol| self.exists(symbol))
+        };
+        if let Some(own) = of(file) {
+            return Some(vec![(file, own)]);
+        }
+        let mut found = self.modules.nearest(file, false, of)?;
+        let mut different = HashSet::new();
+        found.retain(|(_, symbol)| different.insert(*symbol));
+        Some(found)
+    }
+
+    /// The symbol of `name` for `file`, in the place of `default`, the one that it has without looking
+    /// at who says it. One that could be more than one thing isn't the name of anything: see `ambiguity`.
+    pub fn choose(&self, file: FileId, name: &str, default: Option<String>) -> Option<String> {
+        if default.as_ref().is_some_and(|d| !self.modules.symbols.contains(d)) {
+            return default; // a variable, or something that isn't of the top of a file
+        }
+        match self.seen_from(file, name) {
+            None => default,
+            Some(found) if found.len() == 1 => Some(found[0].1.clone()),
+            Some(_) => Some(format!("{name} (of more than one file)")),
+        }
+    }
+
+    /// `name`, of the file that is the namespace `path`.
+    pub fn choose_member(&self, path: &[String], name: &str) -> String {
+        let default = abi::namespace_symbol(path, name);
+        let file = match path {
+            [space] => self.modules.space_files.get(space),
+            _ => None,
+        };
+        match file {
+            Some(file) => self.choose(*file, name, Some(default.clone())).unwrap_or(default),
+            None => default,
+        }
+    }
+
+    /// Why `name` has no value here, if it's because two of the imported files have it.
+    pub fn ambiguity(&self, name: &str) -> Option<String> {
+        let consts = || {
+            let all = self.modules.visible(|m| m.consts.get(name))?;
+            Some(all.into_iter().map(|(file, _)| file).collect::<Vec<_>>())
+        };
+        let functions = || Some(self.seen_from(self.modules.file, name)?.into_iter().map(|(file, _)| file).collect());
+        let files = consts().filter(|f| f.len() > 1).or_else(functions).filter(|f: &Vec<_>| f.len() > 1)?;
+        let shown: Vec<_> = files.iter().map(|f| format!("`{}`", short_path(file_path(*f)))).collect();
+        Some(format!(
+            "`{name}` {DENIED_HERE} it is in {}. Import one of them with a name, as in \
+             `const other := @import(...);`, to say `other.{name}`",
+            shown.join(" and in ")
+        ))
     }
 
     /// The library of the wide floats, if the program needs it and the target has them.
@@ -641,7 +983,7 @@ impl Symbols {
     }
 
     fn find_file(&self, name: &str) -> Result<(String, FileId), String> {
-        let key = resolve(file_path(self.modules.file), name)?;
+        let key = self.modules.files.key_of(resolve(file_path(self.modules.file), name)?);
         match self.modules.files.shown.get(&key) {
             Some(shown) => Ok((key, intern_file(shown))),
             None => Err(format!("can't import `{name}`: there is no `{key}`")),
@@ -649,11 +991,15 @@ impl Symbols {
     }
 
     /// Parses a file in the current namespace.
-    fn compile(&mut self, key: &str, file: FileId, outer: Vec<String>) -> Vec<Node> {
+    fn compile(&mut self, key: &str, file: FileId, outer: Vec<String>) -> Result<Vec<Node>, String> {
         let files = self.modules.files.clone();
         let Some(code) = files.ready.get(key) else {
-            return vec![]; // Norn hasn't finished it: never at this point
+            return Ok(vec![]); // Norn hasn't finished it: never at this point
         };
+        self.modules.started.insert(key.to_string());
+        self.claim(key, file);
+        let since = self.declared();
+        let (namespaces, aliases) = (self.inner_namespaces(), self.inner_aliases());
 
         let base = self.namespace_path().to_vec();
         self.modules.by_file.insert(file, Module { base, ..Default::default() });
@@ -669,8 +1015,33 @@ impl Symbols {
 
         self.modules.outer = caller_outer;
         self.modules.leave(caller);
-        nodes
+
+        let mut names = self.declared_since(since, &namespace_of(key));
+        names.extend(self.inner_aliases().into_iter().filter(|a| !aliases.contains(a)));
+        let mut inner = self.inner_namespaces();
+        inner.retain(|n| !namespaces.contains(n));
+        self.modules.declared.insert(key.to_string(), Declared { names, namespaces: inner });
+
+        let (now, later) = std::mem::take(&mut self.modules.waiting).into_iter().partition(|(k, _)| k == key);
+        self.modules.waiting = later;
+        for (_, path) in now {
+            self.show(key, file, path)?;
+        }
+        Ok(nodes)
     }
+}
+
+fn compiled(nodes: Result<Vec<Node>, String>) -> Vec<Node> {
+    nodes.unwrap_or_else(|why| {
+        CompilerOutputs::fatal(why);
+        unreachable!()
+    })
+}
+
+/// The path from the folder where we are, if it's in it.
+pub fn short_path(path: &str) -> &str {
+    let here = env::current_dir().ok();
+    here.and_then(|d| Path::new(path).strip_prefix(d).ok()).and_then(Path::to_str).unwrap_or(path)
 }
 
 /// The nodes of the whole program.
@@ -683,17 +1054,17 @@ pub fn parse(files: Rc<Files>, syms: &mut Symbols) -> Vec<Node> {
     if let Some(wide) = syms.wide_library() {
         syms.modules.inline.push((wide.clone(), vec![]));
         let file = intern_file(&wide);
-        nodes = syms.compile(&wide, file, vec![]);
+        nodes = compiled(syms.compile(&wide, file, vec![]));
     }
 
     syms.modules.inline.push((key.clone(), vec![]));
-    nodes.extend(syms.compile(&key, file, vec![]));
+    nodes.extend(compiled(syms.compile(&key, file, vec![])));
 
     let panic = resolve("", PANIC).ok().filter(|p| files.panics && files.ready.contains_key(p));
     if let Some(key) = panic {
         let space = namespace_of(&key);
         syms.enter_namespace(space.clone());
-        let nodes_of_it = syms.compile(&key, intern_file(&key), vec![]);
+        let nodes_of_it = compiled(syms.compile(&key, intern_file(&key), vec![]));
         syms.leave_namespace();
         nodes.push(Node::Namespace(vec![space], nodes_of_it));
         syms.forwards.push(crate::compiler::panic::handler());
