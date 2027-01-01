@@ -2230,7 +2230,7 @@ fn variadic_signature(name: &str) -> Option<(usize, Variadic)> {
 
 fn tuple_of(items: Vec<CarlaType>) -> CarlaType {
     CarlaType {
-        tuple: items,
+        tuple: items.into(),
         ..Default::default()
     }
 }

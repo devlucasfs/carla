@@ -264,7 +264,7 @@ fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
             ";panic" => skip = true,
             ";caught" => {
                 skip = false;
-                let p = format!("p{}", uuid::gen_hex(48));
+                let p = format!("p{}", uuid::name_hex());
                 *out += &format!("{p} = load {FLAG}\nstorep u8 {p}, 1\n");
             }
             ";end" => {
@@ -277,7 +277,7 @@ fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
             l if l.starts_with(";try ") => {
                 skip = !panics.contains(&l[5..]);
                 if !skip {
-                    let id = uuid::gen_hex(48);
+                    let id = uuid::name_hex();
                     *out += &format!(
                         "p{id} = load {FLAG}\nf{id} = deref u8 p{id}\nbrez f{id}, L{id}\n"
                     );
@@ -288,7 +288,7 @@ fn write(out: &mut String, f: &Function, panics: &HashSet<&str>, root: bool) {
                 Some((at, name)) => {
                     let args = l[at + name.len() + 1..].trim_end_matches(')');
                     let comma = if args.is_empty() { "" } else { ", " };
-                    let id = uuid::gen_hex(48);
+                    let id = uuid::name_hex();
                     *out += &format!(
                         "q{id} = load {FLAG}\n{}{name}{TWIN}({args}{comma}q{id})\n",
                         &l[..at]

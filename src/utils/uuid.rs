@@ -1,6 +1,9 @@
 use std::{
     collections::HashSet,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[cfg(windows)]
@@ -34,6 +37,26 @@ fn random_bytes(buf: &mut [u8]) {
         .and_then(|mut f| f.read_exact(buf))
         .expect("failed to read /dev/urandom");
 }
+
+/// A name for something of the program that is being compiled. The same program gets the same names every
+/// time, and not random ones: what Morgana receives is the same then, and the cache knows it.
+///
+/// It looks random to not be a name that the program has, and never repeats: both steps of `mix` can be undone.
+pub fn name_hex() -> String {
+    let mut x = NAMES.fetch_add(1, Ordering::Relaxed).wrapping_add(1) & MASK;
+    for by in [0x9E37_79B9_7F4B, 0xD6E8_FEB8_6659] {
+        x = (x ^ (x >> 23)).wrapping_mul(by) & MASK;
+    }
+    format!("{:012x}", x ^ (x >> 23))
+}
+
+/// Starts the names again: each target is made as if it was the only one.
+pub fn restart_names() {
+    NAMES.store(0, Ordering::Relaxed);
+}
+
+const MASK: u64 = (1 << 48) - 1;
+static NAMES: AtomicU64 = AtomicU64::new(0);
 
 pub fn gen_hex(bits: usize) -> String {
     assert!(bits > 0, "gen_hex needs at least 1 bit");

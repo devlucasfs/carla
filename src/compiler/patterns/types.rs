@@ -26,7 +26,7 @@ use crate::{
     utils::compiler_outputs::CompilerOutputs,
 };
 
-use std::rc::Rc;
+use std::{ops::Deref, rc::Rc};
 
 pub const ANY_DIM: i128 = -1;
 
@@ -167,11 +167,66 @@ impl Note {
     }
 }
 
+/// A list that is shared until someone changes it: the copy of a type is a counter, and not all of the
+/// types inside of it. The ones of a big program have hundreds, and are copied for every name that is read.
+#[derive(Debug)]
+pub struct Shared<T>(Option<Rc<Vec<T>>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T> Default for Shared<T> {
+    fn default() -> Self {
+        Shared(None)
+    }
+}
+
+impl<T> From<Vec<T>> for Shared<T> {
+    fn from(items: Vec<T>) -> Self {
+        Shared((!items.is_empty()).then(|| Rc::new(items)))
+    }
+}
+
+impl<T> FromIterator<T> for Shared<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        items.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl<T> Deref for Shared<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.0.as_ref().map_or(&[], |items| items.as_slice())
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Shared<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CarlaType {
-    pub tuple: Vec<CarlaType>,
+    pub tuple: Shared<CarlaType>,
     /// Either empty (no member has a note) or parallel to `tuple`.
-    pub notes: Vec<Option<Note>>,
+    pub notes: Shared<Option<Note>>,
     pub levels: usize,
     pub base: Option<Base>,
     pub dim: Vec<i128>,
@@ -286,7 +341,7 @@ impl CarlaType {
         }
 
         if !self.tuple.is_empty() {
-            return (!self.notes.is_empty()).then_some(self.notes.as_slice());
+            return (!self.notes.is_empty()).then_some(&*self.notes);
         }
 
         match &self.base {
@@ -417,7 +472,7 @@ impl CarlaType {
             .ok_or("variadic parameters need the `ulong` type in scope")?;
 
         Ok(CarlaType {
-            tuple: vec![count, elem.pointer_to()],
+            tuple: vec![count, elem.pointer_to()].into(),
             ..Default::default()
         })
     }
@@ -431,7 +486,7 @@ impl CarlaType {
             .pointer_to();
 
         Ok(CarlaType {
-            tuple: vec![count, names, Self::from_basic("generic_ptr")],
+            tuple: vec![count, names, Self::from_basic("generic_ptr")].into(),
             ..Default::default()
         })
     }
@@ -451,7 +506,7 @@ impl CarlaType {
         }
 
         if !self.tuple.is_empty() {
-            return Some(Shape::Tuple(self.tuple.clone()));
+            return Some(Shape::Tuple(self.tuple.to_vec()));
         }
 
         match &self.base {
@@ -469,7 +524,7 @@ impl CarlaType {
     pub fn as_tuple(&self) -> CarlaType {
         match self.shape() {
             Some(Shape::Array { len, elem }) => CarlaType {
-                tuple: vec![elem.as_tuple(); len as usize],
+                tuple: vec![elem.as_tuple(); len as usize].into(),
                 ..Default::default()
             },
             _ => self.clone(),
@@ -777,8 +832,8 @@ fn parse_tuple(syms: &mut Symbols, iterator: &mut ContextIterator<'_>) -> Result
     }
 
     Ok(Node::InternalType(CarlaType {
-        tuple: types,
-        notes,
+        tuple: types.into(),
+        notes: notes.into(),
         ..Default::default()
     }))
 }

@@ -380,7 +380,7 @@ pub fn ir_destructure(
         return lines;
     }
 
-    let id = || crate::utils::uuid::gen_hex(16 * 3);
+    let id = crate::utils::uuid::name_hex;
 
     let tuple = format!("tp{}", id());
     let addr = format!("tr{}", id());

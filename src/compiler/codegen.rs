@@ -50,7 +50,7 @@ fn require(res: Result<(), String>) {
 }
 
 fn fresh_name(prefix: &str) -> String {
-    [prefix, &uuid::gen_hex(16 * 3)].concat()
+    [prefix, &uuid::name_hex()].concat()
 }
 
 fn binop_name(op: BinOp) -> &'static str {
@@ -196,7 +196,9 @@ fn encode_literal(s: &str) -> String {
     let mut out = String::with_capacity(3 + bytes.len() * 2);
     out.push('h');
     for b in bytes {
-        out.push_str(&format!("{b:02x}"));
+        for digit in [b >> 4, b & 15] {
+            out.push(char::from(b"0123456789abcdef"[digit as usize]));
+        }
     }
     out.push_str("00"); // terminador NUL
     out
@@ -204,7 +206,7 @@ fn encode_literal(s: &str) -> String {
 
 impl<'a> MorganaExpr<'a> {
     fn fresh(&mut self) -> String {
-        ["t", &uuid::gen_hex(16 * 3)].concat()
+        ["t", &uuid::name_hex()].concat()
     }
 
     fn fresh_label(&mut self) -> String {

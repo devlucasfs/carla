@@ -306,7 +306,7 @@ pub fn work(
                             return Ok(Node::Nop);
                         };
                         // the address is the one of now, even if what makes it changes later
-                        let (at, hidden) = (ptr.ty(), format!("{real}__at{}", uuid::gen_hex(32)));
+                        let (at, hidden) = (ptr.ty(), format!("{real}__at{}", uuid::name_hex()));
                         let here = Box::new(Expr::Var(hidden.clone(), at.clone()));
                         syms.push(&hidden, Symbol::Variable(Some(Box::new(at.clone())), true, false));
                         syms.push_constant(&[], &real, Expr::Live(here, access, ty), false)?;

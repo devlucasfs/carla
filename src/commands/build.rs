@@ -31,6 +31,9 @@ unsafe extern "C" {
     );
 }
 
+/// What Morgana writes when the code comes from the cache.
+const CACHED: &str = "morgana: cached";
+
 struct BuildResult {
     owner: String,
     success: bool,
@@ -39,6 +42,8 @@ struct BuildResult {
     stderr: String,
     logs: Vec<String>,
     elapsed: f64,
+    /// Morgana had the code of this program already (see `cache.hpp` there).
+    cached: bool,
 }
 
 /// Samar's `log` lines out of a worker's stderr: they inform, the rest is an error (Samar doesn't
@@ -460,6 +465,7 @@ command_fn!(build(args) {
     output_format: String = "output-format",
     cpu:           String = "cpu",
     @bool morgana_bypass  = "mw",
+    @bool no_cache        = "no-cache",
 } => {
     let Ok(current_dir) = env::current_dir() else {
         CompilerOutputs::fatal("Can't read the current directory.");
@@ -641,6 +647,7 @@ command_fn!(build(args) {
     let mut owners = Vec::new();
 
     for (index, (build, output_format, libs)) in jobs.iter().enumerate() {
+        uuid::restart_names();
         let mut symbols = Symbols::new();
         symbols.push_scope();
 
@@ -747,6 +754,7 @@ command_fn!(build(args) {
         let worker = executable.clone();
         let build_target = build_target.clone();
         let sake = sake.clone();
+        let cache = if no_cache { Default::default() } else { target_dir.join(".cache") };
 
         let libs_arg = libs
             .iter()
@@ -792,6 +800,7 @@ command_fn!(build(args) {
                 .arg(&extra)
                 .arg(&output_format)
                 .arg(&libs_arg)
+                .env("CARLA_CACHE", &cache)
                 .output();
 
             let _ = fs::remove_file(&morgana_temp);
@@ -803,6 +812,8 @@ command_fn!(build(args) {
                     let stdout = String::from_utf8_lossy(
                         &output.stdout
                     ).into_owned();
+                    let cached = stdout.contains(CACHED);
+                    let stdout = stdout.replace(CACHED, "").trim_start().to_string();
 
                     let stderr = String::from_utf8_lossy(
                         &output.stderr
@@ -820,6 +831,7 @@ command_fn!(build(args) {
                         stderr,
                         logs,
                         elapsed,
+                        cached,
                     }
                 }
 
@@ -833,6 +845,7 @@ command_fn!(build(args) {
                     ),
                     logs: Vec::new(),
                     elapsed,
+                    cached: false,
                 },
             };
 
@@ -855,10 +868,11 @@ command_fn!(build(args) {
 
         if result.success {
             print!(
-                "{} {}  {}",
+                "{} {}  {}{}",
                 "✔️".b_green(),
                 result.owner,
-                format!("{:.3}s", result.elapsed).blue()
+                format!("{:.3}s", result.elapsed).blue(),
+                if result.cached { " (cache)" } else { "" }
             );
         } else {
             print!(
@@ -906,6 +920,7 @@ command_fn!(build(args) {
                 stderr: "Build thread panicked.".to_string(),
                 logs: Vec::new(),
                 elapsed: 0.0,
+                cached: false,
             });
         }
     }
@@ -981,6 +996,7 @@ pub const BUILD: Command = command! {
         Evaluated("target", "t") => "Output architecture/os",
         Evaluated("output-format", "o") => "Output formats, comma separated (overrides target.eva)",
         Evaluated("libs", "l") => "Libs as <kind>:<name>, comma separated (overrides target.eva)",
+        Boolean("no-cache", "N") => "Make all of the code again, without target/.cache",
         Evaluated("cpu", "c") => "native: all that this processor has. baseline: runs in any x86_64",
     },
     function: build,
